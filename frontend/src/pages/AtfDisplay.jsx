@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import HeadBrawl from '../components/HeadBrawl'
 
 // Shop TV screen for after-the-fact part orders: /atf-display?key=<ATF_DISPLAY_KEY>
 // Full screen, no login (a login would expire on an always-on PC), refreshes every 20 s, keeps the
@@ -67,6 +68,7 @@ export default function AtfDisplay() {
   const { canInstall, install } = useInstall()
   const [items, setItems] = useState(null)
   const [crew, setCrew] = useState([]) // whole active crew, for the dancing heads
+  const [brawl, setBrawl] = useState(false) // Head 2 Head easter egg (3 taps on the disco ball)
   const [free, setFree] = useState(0) // empty px under the last row
   const [error, setError] = useState(null) // 'nokey' | 'badkey' | 'off' | 'offline'
   const [lastOk, setLastOk] = useState(null)
@@ -272,7 +274,7 @@ export default function AtfDisplay() {
               <p className={`${compact ? 'text-[2em]' : 'text-[3em]'} font-black text-gray-300`}>Nothing waiting</p>
               <p className="text-[1.05em] text-gray-400 mt-[0.3em]">No after-the-fact parts on order right now.</p>
             </div>
-            <DanceFloor crew={crew} className="flex-1 min-h-0" />
+            <DanceFloor crew={crew} onBrawl={() => setBrawl(true)} className="flex-1 min-h-0" />
           </div>
         ) : compact ? (
           <div className="relative h-full">
@@ -307,7 +309,7 @@ export default function AtfDisplay() {
               </li>
             ))}
           </ol>
-          {free > 0 && <DanceFloor crew={crew} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: free }} />}
+          {free > 0 && <DanceFloor crew={crew} onBrawl={() => setBrawl(true)} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: free }} />}
           </div>
         ) : (
           <div className="relative h-full flex flex-col">
@@ -344,7 +346,7 @@ export default function AtfDisplay() {
                 </li>
               ))}
             </ol>
-            {free > 0 && <DanceFloor crew={crew} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: free }} />}
+            {free > 0 && <DanceFloor crew={crew} onBrawl={() => setBrawl(true)} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: free }} />}
           </div>
         )}
       </main>
@@ -385,6 +387,7 @@ export default function AtfDisplay() {
           </div>
         </div>
       )}
+      {brawl && <HeadBrawl crew={crew} Avatar={Avatar} onClose={() => setBrawl(false)} />}
     </div>
   )
 }
@@ -507,15 +510,17 @@ function Avatar({ name, photo, size }) {
 // Just for fun: the crew's heads bopping around a slowly turning circle, with a disco ball in the
 // middle, in whatever space is left under the list. Easter egg for the touch screen: grab the
 // circle and flick it like a fidget spinner. It follows your finger, keeps the speed you let go
-// at, and slowly coasts back down to its normal lazy turn. Driven by requestAnimationFrame and
+// at, and slowly coasts back down to its normal lazy turn. Tap the disco ball 3 times quickly to
+// open Head 2 Head (two random heads fight it out, see components/HeadBrawl.jsx). Driven by requestAnimationFrame and
 // direct style writes (no React re-render per frame).
 const SPIN_BASE = 360 / 16 // deg/s, the idle turn
 const SPIN_MAX = 3600 // deg/s cap (10 turns a second)
 const SPIN_COAST = 7 // s: how long a flick takes to wind down (time constant)
-function DanceFloor({ crew, className = '', style }) {
+function DanceFloor({ crew, onBrawl, className = '', style }) {
   const ref = useRef(null)
   const wheel = useRef(null)
   const spin = useRef({ angle: 0, vel: SPIN_BASE, drag: null })
+  const taps = useRef([])
   const [box, setBox] = useState({ w: 0, h: 0 })
   useEffect(() => {
     const el = ref.current
@@ -562,7 +567,8 @@ function DanceFloor({ crew, className = '', style }) {
   const onDown = (e) => {
     e.preventDefault()
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
-    spin.current.drag = { id: e.pointerId, a: fingerAngle(e), t: performance.now() }
+    const now = performance.now()
+    spin.current.drag = { id: e.pointerId, a: fingerAngle(e), t: now, t0: now, x0: e.clientX, y0: e.clientY, vel0: spin.current.vel }
     spin.current.vel = 0
   }
   const onMove = (e) => {
@@ -577,12 +583,27 @@ function DanceFloor({ crew, className = '', style }) {
     st.angle = (st.angle + d) % 360
     // smoothed finger speed, so the release speed matches the flick
     st.vel = Math.max(-SPIN_MAX, Math.min(SPIN_MAX, st.vel * 0.6 + (d / dt) * 0.4))
-    st.drag = { id: e.pointerId, a, t: now }
+    st.drag = { ...st.drag, a, t: now }
   }
   const onUp = (e) => {
     const st = spin.current
     if (!st.drag || st.drag.id !== e.pointerId) return
-    if (performance.now() - st.drag.t > 120) st.vel = 0 // held still before letting go: just stops, then drifts back
+    const now = performance.now()
+    const d = st.drag
+    const moved = Math.hypot(e.clientX - d.x0, e.clientY - d.y0)
+    if (moved < 10 && now - d.t0 < 400) {
+      // A tap, not a flick: keep spinning as before, and count it if it landed on the disco ball
+      st.vel = d.vel0
+      st.drag = null
+      const r = wheel.current.getBoundingClientRect()
+      const fromCentre = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2))
+      if (fromCentre < r.width * 0.16) {
+        taps.current = [...taps.current.filter((t) => now - t < 1500), now]
+        if (taps.current.length >= 3) { taps.current = []; onBrawl?.() }
+      }
+      return
+    }
+    if (now - d.t > 120) st.vel = 0 // held still before letting go: just stops, then drifts back
     st.drag = null
   }
 

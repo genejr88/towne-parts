@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+
+// Easter egg on the ATF TV (tap the disco ball 3 times): two random crew heads go head to head with
+// whatever's lying around a body shop. Every roll (who goes first, which item, hit/miss/crit,
+// damage) comes from crypto.getRandomValues, so nobody's rigged it. Pure time waster.
+
+const HP = 100
+const TURN_MS = 1400
+
+// Every item is equally likely to come up. dmg = [min, max]; heal items give HP back instead.
+const ITEMS = [
+  { name: 'rubber mallet', icon: '🔨', dmg: [8, 14], verb: 'bonks {d} with a rubber mallet' },
+  { name: 'slide hammer', icon: '⚒️', dmg: [6, 18], verb: 'yanks {d} with a slide hammer' },
+  { name: 'DA sander', icon: '🌀', dmg: [7, 13], verb: 'takes a DA sander to {d}' },
+  { name: 'spray gun', icon: '🎨', dmg: [5, 12], verb: 'lays a wet coat of clear on {d}' },
+  { name: 'Bondo spreader', icon: '🧈', dmg: [4, 10], verb: 'slaps a skim of Bondo on {d}' },
+  { name: 'glue puller', icon: '🧲', dmg: [6, 12], verb: 'glue-tab pulls {d}' },
+  { name: 'heat gun', icon: '🔥', dmg: [8, 15], verb: 'blasts {d} with the heat gun' },
+  { name: 'spot welder', icon: '⚡', dmg: [10, 20], verb: 'spot-welds {d}' },
+  { name: 'plasma cutter', icon: '✂️', dmg: [12, 22], verb: 'plasma-cuts {d}' },
+  { name: 'air chisel', icon: '🛠️', dmg: [9, 17], verb: 'goes at {d} with the air chisel' },
+  { name: 'frame machine', icon: '⛓️', dmg: [10, 18], verb: 'chains {d} to the frame machine and pulls' },
+  { name: 'bumper cover', icon: '🚗', dmg: [7, 14], verb: 'swings a bumper cover at {d}' },
+  { name: 'masking tape', icon: '🎞️', dmg: [3, 8], verb: 'masks {d} off head to toe' },
+  { name: 'wrong Torx bit', icon: '🔩', dmg: [2, 6], verb: 'strips a Torx bit on {d}' },
+  { name: 'buffer', icon: '💿', dmg: [6, 13], verb: 'buffs {d} with heavy compound' },
+  { name: 'rivet gun', icon: '📌', dmg: [6, 12], verb: 'riveted {d} to a quarter panel' },
+  { name: 'urethane gun', icon: '🪟', dmg: [5, 11], verb: 'glues {d} in like a windshield' },
+  { name: 'airbag', icon: '💥', dmg: [15, 25], verb: 'sets off an airbag in {d}’s face' },
+  { name: 'total loss', icon: '💸', dmg: [25, 35], verb: 'gets {d} declared a TOTAL LOSS' },
+  { name: 'coffee', icon: '☕', heal: [8, 15], verb: 'grabs a coffee' },
+  { name: 'lunch truck', icon: '🌯', heal: [10, 18], verb: 'hits the lunch truck' },
+  { name: 'supplement', icon: '📄', heal: [12, 20], verb: 'gets a supplement approved' },
+]
+const MISS_ODDS = 0.15
+const CRIT_ODDS = 0.1
+
+// Truly random float in [0, 1)
+function rand() {
+  const a = new Uint32Array(1)
+  crypto.getRandomValues(a)
+  return a[0] / 2 ** 32
+}
+const pick = (arr) => arr[Math.floor(rand() * arr.length)]
+const roll = ([lo, hi]) => lo + Math.floor(rand() * (hi - lo + 1))
+const first = (name) => String(name || '').trim().split(/\s+/)[0] || '?'
+
+function pickFighters(crew) {
+  const pool = [...crew]
+  if (pool.length < 2) pool.push({ name: 'The Frame Machine', photo: null })
+  const a = pool.splice(Math.floor(rand() * pool.length), 1)[0]
+  const b = pool[Math.floor(rand() * pool.length)]
+  return [a, b]
+}
+
+export default function HeadBrawl({ crew, onClose, Avatar }) {
+  const [fighters, setFighters] = useState(() => pickFighters(crew))
+  const [hp, setHp] = useState([HP, HP])
+  const [turn, setTurn] = useState(null) // whose go it is (0 / 1); null = intro
+  const [log, setLog] = useState([])
+  const [fx, setFx] = useState(null) // { attacker, target, text, kind, key }
+  const [winner, setWinner] = useState(null)
+  const hpRef = useRef(hp)
+  hpRef.current = hp
+
+  const start = useCallback((newFighters) => {
+    if (newFighters) setFighters(newFighters)
+    setHp([HP, HP]); setLog([]); setFx(null); setWinner(null); setTurn(null)
+    const t = setTimeout(() => setTurn(rand() < 0.5 ? 0 : 1), 1500)
+    return () => clearTimeout(t)
+  }, [])
+  useEffect(() => start(), [start])
+
+  // One move per tick
+  useEffect(() => {
+    if (turn === null || winner !== null) return
+    const t = setTimeout(() => {
+      const me = turn, them = 1 - turn
+      const A = first(fighters[me].name), D = first(fighters[them].name)
+      const item = pick(ITEMS)
+      const next = [...hpRef.current]
+      let line, kind, text, target = them
+      if (item.heal) {
+        const h = Math.min(roll(item.heal), HP - next[me])
+        next[me] += h
+        target = me
+        kind = 'heal'; text = `+${h}`
+        line = h > 0 ? `${item.icon} ${A} ${item.verb} (+${h} HP)` : `${item.icon} ${A} ${item.verb}… already at full HP, wasted turn`
+      } else if (rand() < MISS_ODDS) {
+        kind = 'miss'; text = 'MISS'
+        line = `${item.icon} ${A} swings the ${item.name}… ${D} dodges it`
+      } else {
+        const crit = rand() < CRIT_ODDS
+        const dmg = roll(item.dmg) * (crit ? 2 : 1)
+        next[them] = Math.max(0, next[them] - dmg)
+        kind = crit ? 'crit' : 'hit'; text = `-${dmg}`
+        line = `${item.icon} ${crit ? 'CRITICAL! ' : ''}${A} ${item.verb.replace('{d}', D)} (−${dmg})`
+      }
+      setHp(next)
+      setFx({ attacker: me, target, text, kind, icon: item.icon, key: Math.random() })
+      setLog((l) => [line, ...l].slice(0, 7))
+      if (next[them] <= 0) {
+        setWinner(me)
+        setLog((l) => [`🏆 ${first(fighters[me].name)} wins! ${D} is going to need a rental.`, ...l].slice(0, 7))
+      } else setTurn(them)
+    }, TURN_MS)
+    return () => clearTimeout(t)
+  }, [turn, winner, fighters])
+
+  // Esc closes; the TV is unattended, so it also closes itself a while after the fight ends
+  // (onClose is a new function on every page re-render, so go through a ref, or the 45 s timer
+  // would restart each time the TV refreshes)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') closeRef.current() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+  useEffect(() => {
+    if (winner === null) return
+    const t = setTimeout(() => closeRef.current(), 45_000)
+    return () => clearTimeout(t)
+  }, [winner, fighters])
+
+  const side = (i) => {
+    const f = fighters[i]
+    const pct = (hp[i] / HP) * 100
+    const lunging = fx && fx.attacker === i && fx.kind !== 'heal' && fx.target !== i
+    const hit = fx && fx.target === i && (fx.kind === 'hit' || fx.kind === 'crit')
+    const dir = i === 0 ? 1 : -1
+    const ko = winner !== null && winner !== i
+    return (
+      <div className="flex-1 min-w-0 flex flex-col items-center gap-[1.6vmin]">
+        <p className="text-[3.4vmin] font-black text-white truncate max-w-full">{f.name}{winner === i && ' 👑'}</p>
+        <div className="w-full max-w-[34vmin] h-[2.6vmin] rounded-full bg-gray-800 overflow-hidden ring-1 ring-gray-700">
+          <div className="h-full transition-all duration-500"
+            style={{ width: `${pct}%`, background: pct > 50 ? '#22c55e' : pct > 25 ? '#eab308' : '#ef4444' }} />
+        </div>
+        <p className="text-[2.4vmin] font-bold text-gray-300 tabular-nums">{hp[i]} / {HP} HP</p>
+        <div className="relative" style={{ width: '24vmin', height: '24vmin' }}>
+          <div key={fx?.key ?? 'idle'} className="w-full h-full"
+            style={{
+              animation: ko ? 'brawl-ko 0.8s ease-out forwards'
+                : lunging ? `brawl-lunge-${dir > 0 ? 'r' : 'l'} 0.45s ease-out`
+                : hit ? 'brawl-shake 0.45s ease-in-out'
+                : 'brawl-idle 1.1s ease-in-out infinite',
+              filter: hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)' : undefined,
+            }}>
+            <Avatar name={f.name} photo={f.photo} size="24vmin" />
+          </div>
+          {fx && fx.target === i && (
+            <span key={`n${fx.key}`} className="absolute left-1/2 top-0 font-black pointer-events-none"
+              style={{
+                fontSize: fx.kind === 'crit' ? '7vmin' : '5vmin',
+                color: fx.kind === 'heal' ? '#4ade80' : fx.kind === 'miss' ? '#cbd5e1' : '#f87171',
+                animation: 'brawl-float 1.1s ease-out forwards', textShadow: '0 0.4vmin 1vmin #000',
+              }}>
+              {fx.text}
+            </span>
+          )}
+          {fx && fx.attacker === i && (
+            <span key={`i${fx.key}`} className="absolute pointer-events-none"
+              style={{ fontSize: '7vmin', top: '30%', [i === 0 ? 'right' : 'left']: '-6vmin', animation: 'brawl-pop 0.9s ease-out forwards' }}>
+              {fx.icon}
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/80 backdrop-blur-sm" onClick={onClose}>
+      <style>{`
+        @keyframes brawl-idle { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-4%) } }
+        @keyframes brawl-lunge-r { 0% { transform: none } 40% { transform: translateX(35%) rotate(12deg) } 100% { transform: none } }
+        @keyframes brawl-lunge-l { 0% { transform: none } 40% { transform: translateX(-35%) rotate(-12deg) } 100% { transform: none } }
+        @keyframes brawl-shake { 0%,100% { transform: none } 20% { transform: translateX(-8%) rotate(-8deg) } 40% { transform: translateX(8%) rotate(8deg) } 60% { transform: translateX(-5%) } 80% { transform: translateX(5%) } }
+        @keyframes brawl-ko { to { transform: rotate(90deg) translateY(10%); opacity: .35; filter: grayscale(1) } }
+        @keyframes brawl-float { 0% { transform: translate(-50%, 0) scale(.6); opacity: 0 } 20% { transform: translate(-50%, -30%) scale(1.15); opacity: 1 } 100% { transform: translate(-50%, -120%) scale(1); opacity: 0 } }
+        @keyframes brawl-pop { 0% { transform: scale(.3) rotate(-30deg); opacity: 0 } 30% { transform: scale(1.2) rotate(10deg); opacity: 1 } 100% { transform: scale(1) rotate(0); opacity: 0 } }
+        @keyframes brawl-in { from { transform: scale(2.2); opacity: 0 } to { transform: scale(1); opacity: 1 } }
+      `}</style>
+      <div className="w-[min(94vw,150vmin)] rounded-[2vmin] bg-gray-950 ring-2 ring-red-600/60 shadow-2xl p-[3vmin] flex flex-col gap-[2.5vmin]"
+        onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <p className="text-[4vmin] font-black tracking-tight text-red-500">HEAD 2 HEAD <span className="text-gray-500 text-[2.4vmin] font-bold">· body shop brawl</span></p>
+          <button onClick={onClose} className="text-[3.5vmin] text-gray-500 hover:text-white px-[1vmin]" aria-label="Close">✕</button>
+        </div>
+
+        <div className="relative flex items-start gap-[2vmin]">
+          {side(0)}
+          <div className="self-center text-[6vmin] font-black text-yellow-400" style={{ animation: 'brawl-in .5s ease-out' }}>VS</div>
+          {side(1)}
+          {turn === null && winner === null && (
+            <div className="absolute inset-0 grid place-items-center pointer-events-none">
+              <p className="text-[11vmin] font-black text-yellow-400 drop-shadow-[0_0_3vmin_#f59e0b]" style={{ animation: 'brawl-in .6s ease-out' }}>FIGHT!</p>
+            </div>
+          )}
+        </div>
+
+        <div className="min-h-[24vmin] rounded-[1.2vmin] bg-black/50 ring-1 ring-gray-800 p-[2vmin] space-y-[0.6vmin]">
+          {log.length === 0 && <p className="text-[2.4vmin] text-gray-500">Picking up tools…</p>}
+          {log.map((l, i) => (
+            <p key={log.length - i} className={`text-[2.4vmin] leading-snug ${i === 0 ? 'text-white font-bold' : 'text-gray-400'}`}
+              style={{ opacity: 1 - i * 0.12 }}>{l}</p>
+          ))}
+        </div>
+
+        {winner !== null && (
+          <div className="flex gap-[2vmin] justify-center">
+            <button onClick={() => start()} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-red-600 hover:bg-red-500 text-white font-black text-[2.8vmin]">Rematch</button>
+            <button onClick={() => start(pickFighters(crew))} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-gray-800 hover:bg-gray-700 text-white font-black text-[2.8vmin]">New fighters</button>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
+  )
+}
