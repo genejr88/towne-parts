@@ -44,6 +44,13 @@ const GREG_DMG = [18, 26] // doubled, as a crit: 36–52
 const GREG_PHOTO = '/brawl/greg.webp'
 const GREG_MS = 2600 // the next turn waits for the slam to finish
 
+// Very rare move: the attacker snitches to Paul (the boss), and Paul fires the other fighter on
+// the spot. Instant death, no matter how much HP they had. ~1.5% of turns, so roughly one fight
+// in six. The fire sequence runs ~4 s: alarm, Paul's entrance, pink slip, "YOU'RE FIRED!", gone.
+const PAUL_ODDS = 0.015
+const PAUL_PHOTO = '/brawl/paul.webp'
+const FIRE_AT = 2.6 // s into the sequence when the slip lands and the fighter is gone
+
 // Truly random float in [0, 1)
 function rand() {
   const a = new Uint32Array(1)
@@ -71,8 +78,11 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
   const [winner, setWinner] = useState(null)
   const hpRef = useRef(hp)
   hpRef.current = hp
+  const pending = useRef(null) // the delayed "you're fired" reveal, cancelled on rematch / close
+  useEffect(() => () => clearTimeout(pending.current), [])
 
   const start = useCallback((newFighters) => {
+    clearTimeout(pending.current)
     if (newFighters) setFighters(newFighters)
     setHp([HP, HP]); setLog([]); setFx(null); setWinner(null); setTurn(null)
     const t = setTimeout(() => setTurn(rand() < 0.5 ? 0 : 1), 1500)
@@ -82,15 +92,20 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
 
   // One move per tick
   useEffect(() => {
-    if (turn === null || winner !== null) return
+    if (turn === null || turn < 0 || winner !== null) return
     const t = setTimeout(() => {
       const me = turn, them = 1 - turn
       const A = first(fighters[me].name), D = first(fighters[them].name)
-      const greg = rand() < GREG_ODDS
-      const item = greg ? { icon: '📋' } : pick(ITEMS)
+      const paul = rand() < PAUL_ODDS
+      const greg = !paul && rand() < GREG_ODDS
+      const item = paul ? { icon: '🐀' } : greg ? { icon: '📋' } : pick(ITEMS)
       const next = [...hpRef.current]
       let line, kind, text, target = them
-      if (greg) {
+      if (paul) {
+        next[them] = 0
+        kind = 'paul'; text = 'FIRED'
+        line = `🐀 ${A} snitches to Paul…`
+      } else if (greg) {
         const dmg = roll(GREG_DMG) * 2
         next[them] = Math.max(0, next[them] - dmg)
         kind = 'greg'; text = `-${dmg}`
@@ -111,9 +126,21 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         kind = crit ? 'crit' : 'hit'; text = `-${dmg}`
         line = `${item.icon} ${crit ? 'CRITICAL! ' : ''}${A} ${item.verb.replace('{d}', D)} (−${dmg})`
       }
-      setHp(next)
       setFx({ attacker: me, target, text, kind, icon: item.icon, key: Math.random() })
       setLog((l) => [line, ...l].slice(0, 7))
+      if (kind === 'paul') {
+        // Don't give it away: the HP, the log and the crown only change when the slip lands
+        setTurn(-1)
+        pending.current = setTimeout(() => {
+          setHp(next)
+          setWinner(me)
+          setLog((l) => [
+            `🏆 ${first(fighters[me].name)} wins… ${D} is cleaning out their locker.`,
+            `📄 Paul fires ${D} on the spot. INSTANT DEATH`, ...l].slice(0, 7))
+        }, FIRE_AT * 1000)
+        return
+      }
+      setHp(next)
       if (next[them] <= 0) {
         setWinner(me)
         setLog((l) => [`🏆 ${first(fighters[me].name)} wins! ${D} is going to need a rental.`, ...l].slice(0, 7))
@@ -144,6 +171,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
     const lunging = fx && fx.attacker === i && fx.kind !== 'heal' && fx.target !== i
     const hit = fx && fx.target === i && (fx.kind === 'hit' || fx.kind === 'crit' || fx.kind === 'greg')
     const slammed = fx && fx.target === i && fx.kind === 'greg'
+    const fired = fx && fx.target === i && fx.kind === 'paul'
     const dir = i === 0 ? 1 : -1
     const ko = winner !== null && winner !== i
     return (
@@ -157,12 +185,13 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         <div className="relative" style={{ width: '24vmin', height: '24vmin' }}>
           <div key={fx?.key ?? 'idle'} className="w-full h-full"
             style={{
-              animation: ko ? `brawl-ko 0.8s ease-out ${slammed ? '0.85s' : '0s'} forwards`
+              animation: fired ? `brawl-fired-${i === 0 ? 'l' : 'r'} 1.3s cubic-bezier(.5,-0.4,.8,.6) ${FIRE_AT - 0.1}s forwards`
+                : ko ? `brawl-ko 0.8s ease-out ${slammed ? '0.85s' : '0s'} forwards`
                 : lunging ? `brawl-lunge-${dir > 0 ? 'r' : 'l'} 0.45s ease-out`
                 : slammed ? 'brawl-squash 0.7s ease-out 0.75s both'
                 : hit ? 'brawl-shake 0.45s ease-in-out'
                 : 'brawl-idle 1.1s ease-in-out infinite',
-              filter: hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)' : undefined,
+              filter: fired ? undefined : hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)' : undefined,
             }}>
             <Avatar name={f.name} photo={f.photo} size="24vmin" />
           </div>
@@ -171,7 +200,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
               className="absolute left-1/2 pointer-events-none rounded-[2vmin] ring-4 ring-yellow-400 shadow-[0_0_5vmin_#facc15] object-cover"
               style={{ width: '22vmin', height: '25vmin', bottom: '40%', animation: 'brawl-greg 2.3s ease-in both', zIndex: 5 }} />
           )}
-          {fx && fx.target === i && (
+          {fx && fx.target === i && !fired && (
             <span key={`n${fx.key}`} className="absolute left-1/2 top-0 font-black pointer-events-none"
               style={{
                 fontSize: fx.kind === 'crit' || fx.kind === 'greg' ? '7vmin' : '5vmin',
@@ -206,6 +235,16 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         @keyframes brawl-greg { 0% { transform: translate(-50%, -40%) scale(.6); opacity: 0 } 30% { transform: translate(-50%, -55%) scale(1.15); opacity: 1 } 42% { transform: translate(-50%, -55%) scale(1.15) } 52% { transform: translate(-50%, 45%) scale(1) } 58% { transform: translate(-50%, 35%) scale(1.05, .95) } 85% { transform: translate(-50%, 40%) scale(1); opacity: 1 } 100% { transform: translate(-50%, 40%); opacity: 0 } }
         @keyframes brawl-squash { 0% { transform: none } 15% { transform: translateY(25%) scale(1.3, .55) } 45% { transform: translateY(10%) scale(.9, 1.1) rotate(-6deg) } 70% { transform: scale(1.05, .95) rotate(4deg) } 100% { transform: none } }
         @keyframes brawl-banner { 0% { transform: scale(2.4) rotate(-6deg); opacity: 0 } 25% { transform: scale(.95) rotate(-6deg); opacity: 1 } 35% { transform: scale(1.05) rotate(-6deg) } 80% { opacity: 1 } 100% { transform: scale(1) rotate(-6deg); opacity: 0 } }
+        @keyframes brawl-alarm { 0%, 100% { background: rgba(0,0,0,.55) } 50% { background: rgba(220,38,38,.45) } }
+        @keyframes brawl-paul { 0% { transform: scale(.2) rotate(-8deg); opacity: 0; filter: brightness(3) } 25% { transform: scale(1.08) rotate(2deg); opacity: 1; filter: brightness(1.4) } 35% { transform: scale(1) rotate(0); filter: brightness(1) } 80% { transform: scale(1); opacity: 1 } 100% { transform: scale(.9); opacity: 0 } }
+        @keyframes brawl-spot { 0% { opacity: 0; transform: scale(.3) } 30% { opacity: 1; transform: scale(1) } 85% { opacity: 1 } 100% { opacity: 0 } }
+        @keyframes brawl-slip-l { 0% { transform: translate(0, 0) rotate(0) scale(.4); opacity: 0 } 10% { opacity: 1; transform: translate(0, -20%) rotate(-40deg) scale(1) } 60% { transform: translate(-32vmin, 4vmin) rotate(-700deg) scale(1.1); opacity: 1 } 100% { transform: translate(-90vmin, -40vmin) rotate(-1400deg) scale(.3); opacity: 0 } }
+        @keyframes brawl-slip-r { 0% { transform: translate(0, 0) rotate(0) scale(.4); opacity: 0 } 10% { opacity: 1; transform: translate(0, -20%) rotate(40deg) scale(1) } 60% { transform: translate(32vmin, 4vmin) rotate(700deg) scale(1.1); opacity: 1 } 100% { transform: translate(90vmin, -40vmin) rotate(1400deg) scale(.3); opacity: 0 } }
+        @keyframes brawl-stamp { 0% { transform: scale(4) rotate(-14deg); opacity: 0 } 12% { transform: scale(.92) rotate(-14deg); opacity: 1 } 18% { transform: scale(1.04) rotate(-14deg) } 24%, 88% { transform: scale(1) rotate(-14deg); opacity: 1 } 100% { transform: scale(1) rotate(-14deg); opacity: 0 } }
+        @keyframes brawl-fired-l { 0% { transform: none } 20% { transform: translate(5%, -10%) rotate(20deg) scale(1.1) } 100% { transform: translate(-260%, -160%) rotate(-900deg) scale(.15); opacity: 0 } }
+        @keyframes brawl-fired-r { 0% { transform: none } 20% { transform: translate(-5%, -10%) rotate(-20deg) scale(1.1) } 100% { transform: translate(260%, -160%) rotate(900deg) scale(.15); opacity: 0 } }
+        @keyframes brawl-quake { 0%, 100% { transform: none } 15% { transform: translate(-1.2vmin, .8vmin) } 30% { transform: translate(1.2vmin, -.8vmin) } 45% { transform: translate(-.8vmin, -.6vmin) } 60% { transform: translate(.8vmin, .6vmin) } 75% { transform: translate(-.4vmin, .3vmin) } }
+        @keyframes brawl-late { from { opacity: 0; transform: translateY(1vmin) } to { opacity: 1; transform: none } }
         @keyframes brawl-in { from { transform: scale(2.2); opacity: 0 } to { transform: scale(1); opacity: 1 } }
       `}</style>
       <div className="w-[min(94vw,150vmin)] rounded-[2vmin] bg-gray-950 ring-2 ring-red-600/60 shadow-2xl p-[3vmin] flex flex-col gap-[2.5vmin]"
@@ -215,7 +254,8 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
           <button onClick={onClose} className="text-[3.5vmin] text-gray-500 hover:text-white px-[1vmin]" aria-label="Close">✕</button>
         </div>
 
-        <div className="relative flex items-start gap-[2vmin]">
+        <div key={fx?.kind === 'paul' ? `q${fx.key}` : 'arena'} className="relative flex items-start gap-[2vmin]"
+          style={fx?.kind === 'paul' ? { animation: `brawl-quake .6s ease-out ${FIRE_AT}s both` } : undefined}>
           {side(0)}
           <div className="self-center text-[6vmin] font-black text-yellow-400" style={{ animation: 'brawl-in .5s ease-out' }}>VS</div>
           {side(1)}
@@ -225,6 +265,38 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
                 style={{ animation: 'brawl-banner 1.8s ease-out 0.7s both', textShadow: '0 0 3vmin #f59e0b, 0 0.6vmin 0 #7c2d12' }}>
                 REINSPECTION!
               </p>
+            </div>
+          )}
+          {fx?.kind === 'paul' && (
+            <div key={`p${fx.key}`} className="absolute -inset-[2vmin] z-20 pointer-events-none rounded-[1.5vmin] overflow-hidden"
+              style={{ animation: 'brawl-alarm .45s ease-in-out 0.3s 8 both' }}>
+              {/* "SNITCHING!" first, while the snitch whispers */}
+              <div className="absolute inset-x-0 top-[6%] grid place-items-center">
+                <p className="text-[8vmin] font-black text-lime-300 tracking-tight"
+                  style={{ animation: 'brawl-banner 1.4s ease-out both', textShadow: '0 0 3vmin #65a30d, 0 0.6vmin 0 #1a2e05' }}>
+                  🐀 SNITCHING!
+                </p>
+              </div>
+              {/* Paul walks in under a spotlight */}
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 grid place-items-center">
+                <div className="absolute rounded-full" style={{ width: '60vmin', height: '60vmin', background: 'radial-gradient(circle, rgba(255,255,255,.35), rgba(255,255,255,0) 65%)', animation: 'brawl-spot 3.4s ease-out 0.9s both' }} />
+                <img src={PAUL_PHOTO} alt="Paul"
+                  className="relative rounded-[2vmin] ring-4 ring-red-500 object-cover shadow-[0_0_6vmin_#ef4444]"
+                  style={{ width: '24vmin', height: '28vmin', animation: 'brawl-paul 3.4s ease-out 0.9s both' }} />
+                <p className="absolute -bottom-[6vmin] whitespace-nowrap text-[3.4vmin] font-black text-white"
+                  style={{ animation: 'brawl-spot 3s ease-out 1.3s both', textShadow: '0 0.3vmin 1vmin #000' }}>
+                  PAUL · THE BOSS
+                </p>
+                {/* the pink slip flies at the fighter who got snitched on */}
+                <span className="absolute text-[8vmin]"
+                  style={{ animation: `brawl-slip-${fx.target === 0 ? 'l' : 'r'} 1.2s ease-in ${FIRE_AT - 0.7}s both`, filter: 'sepia(1) saturate(6) hue-rotate(290deg) drop-shadow(0 0 1.5vmin #f472b6)' }}>📄</span>
+              </div>
+              <div className="absolute inset-0 grid place-items-center">
+                <p className="text-[10vmin] font-black text-red-500 border-[1vmin] border-red-500 rounded-[1.5vmin] px-[3vmin] bg-black/40"
+                  style={{ animation: `brawl-stamp 1.8s ease-out ${FIRE_AT}s both`, textShadow: '0 0 3vmin #ef4444' }}>
+                  YOU'RE FIRED!
+                </p>
+              </div>
             </div>
           )}
           {turn === null && winner === null && (
@@ -243,7 +315,8 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         </div>
 
         {winner !== null && (
-          <div className="flex gap-[2vmin] justify-center">
+          <div className="flex gap-[2vmin] justify-center"
+            style={{ animation: `brawl-late .4s ease-out ${fx?.kind === 'paul' ? 1.4 : 0}s both` }}>
             <button onClick={() => start()} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-red-600 hover:bg-red-500 text-white font-black text-[2.8vmin]">Rematch</button>
             <button onClick={() => start(pickFighters(crew))} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-gray-800 hover:bg-gray-700 text-white font-black text-[2.8vmin]">New fighters</button>
           </div>
