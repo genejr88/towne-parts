@@ -36,6 +36,14 @@ const ITEMS = [
 const MISS_ODDS = 0.15
 const CRIT_ODDS = 0.1
 
+// Rare move: the attacker calls in Greg Saunders, who fades in and slams down on the other fighter.
+// "Reinspection" — always lands, always a critical. ~4% of turns, so it shows up in roughly
+// every other fight.
+const GREG_ODDS = 0.04
+const GREG_DMG = [18, 26] // doubled, as a crit: 36–52
+const GREG_PHOTO = '/brawl/greg.webp'
+const GREG_MS = 2600 // the next turn waits for the slam to finish
+
 // Truly random float in [0, 1)
 function rand() {
   const a = new Uint32Array(1)
@@ -78,10 +86,16 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
     const t = setTimeout(() => {
       const me = turn, them = 1 - turn
       const A = first(fighters[me].name), D = first(fighters[them].name)
-      const item = pick(ITEMS)
+      const greg = rand() < GREG_ODDS
+      const item = greg ? { icon: '📋' } : pick(ITEMS)
       const next = [...hpRef.current]
       let line, kind, text, target = them
-      if (item.heal) {
+      if (greg) {
+        const dmg = roll(GREG_DMG) * 2
+        next[them] = Math.max(0, next[them] - dmg)
+        kind = 'greg'; text = `-${dmg}`
+        line = `📋 ${A} calls in Greg Saunders… REINSPECTION! CRITICAL on ${D} (−${dmg})`
+      } else if (item.heal) {
         const h = Math.min(roll(item.heal), HP - next[me])
         next[me] += h
         target = me
@@ -104,9 +118,9 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         setWinner(me)
         setLog((l) => [`🏆 ${first(fighters[me].name)} wins! ${D} is going to need a rental.`, ...l].slice(0, 7))
       } else setTurn(them)
-    }, TURN_MS)
+    }, fx?.kind === 'greg' ? GREG_MS : TURN_MS)
     return () => clearTimeout(t)
-  }, [turn, winner, fighters])
+  }, [turn, winner, fighters]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Esc closes; the TV is unattended, so it also closes itself a while after the fight ends
   // (onClose is a new function on every page re-render, so go through a ref, or the 45 s timer
@@ -128,7 +142,8 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
     const f = fighters[i]
     const pct = (hp[i] / HP) * 100
     const lunging = fx && fx.attacker === i && fx.kind !== 'heal' && fx.target !== i
-    const hit = fx && fx.target === i && (fx.kind === 'hit' || fx.kind === 'crit')
+    const hit = fx && fx.target === i && (fx.kind === 'hit' || fx.kind === 'crit' || fx.kind === 'greg')
+    const slammed = fx && fx.target === i && fx.kind === 'greg'
     const dir = i === 0 ? 1 : -1
     const ko = winner !== null && winner !== i
     return (
@@ -142,20 +157,27 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         <div className="relative" style={{ width: '24vmin', height: '24vmin' }}>
           <div key={fx?.key ?? 'idle'} className="w-full h-full"
             style={{
-              animation: ko ? 'brawl-ko 0.8s ease-out forwards'
+              animation: ko ? `brawl-ko 0.8s ease-out ${slammed ? '0.85s' : '0s'} forwards`
                 : lunging ? `brawl-lunge-${dir > 0 ? 'r' : 'l'} 0.45s ease-out`
+                : slammed ? 'brawl-squash 0.7s ease-out 0.75s both'
                 : hit ? 'brawl-shake 0.45s ease-in-out'
                 : 'brawl-idle 1.1s ease-in-out infinite',
               filter: hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)' : undefined,
             }}>
             <Avatar name={f.name} photo={f.photo} size="24vmin" />
           </div>
+          {slammed && (
+            <img key={`g${fx.key}`} src={GREG_PHOTO} alt="Greg Saunders"
+              className="absolute left-1/2 pointer-events-none rounded-[2vmin] ring-4 ring-yellow-400 shadow-[0_0_5vmin_#facc15] object-cover"
+              style={{ width: '22vmin', height: '25vmin', bottom: '40%', animation: 'brawl-greg 2.3s ease-in both', zIndex: 5 }} />
+          )}
           {fx && fx.target === i && (
             <span key={`n${fx.key}`} className="absolute left-1/2 top-0 font-black pointer-events-none"
               style={{
-                fontSize: fx.kind === 'crit' ? '7vmin' : '5vmin',
+                fontSize: fx.kind === 'crit' || fx.kind === 'greg' ? '7vmin' : '5vmin',
+                zIndex: 6,
                 color: fx.kind === 'heal' ? '#4ade80' : fx.kind === 'miss' ? '#cbd5e1' : '#f87171',
-                animation: 'brawl-float 1.1s ease-out forwards', textShadow: '0 0.4vmin 1vmin #000',
+                animation: `brawl-float 1.1s ease-out ${slammed ? '0.75s both' : 'forwards'}`, textShadow: '0 0.4vmin 1vmin #000',
               }}>
               {fx.text}
             </span>
@@ -181,6 +203,9 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         @keyframes brawl-ko { to { transform: rotate(90deg) translateY(10%); opacity: .35; filter: grayscale(1) } }
         @keyframes brawl-float { 0% { transform: translate(-50%, 0) scale(.6); opacity: 0 } 20% { transform: translate(-50%, -30%) scale(1.15); opacity: 1 } 100% { transform: translate(-50%, -120%) scale(1); opacity: 0 } }
         @keyframes brawl-pop { 0% { transform: scale(.3) rotate(-30deg); opacity: 0 } 30% { transform: scale(1.2) rotate(10deg); opacity: 1 } 100% { transform: scale(1) rotate(0); opacity: 0 } }
+        @keyframes brawl-greg { 0% { transform: translate(-50%, -40%) scale(.6); opacity: 0 } 30% { transform: translate(-50%, -55%) scale(1.15); opacity: 1 } 42% { transform: translate(-50%, -55%) scale(1.15) } 52% { transform: translate(-50%, 45%) scale(1) } 58% { transform: translate(-50%, 35%) scale(1.05, .95) } 85% { transform: translate(-50%, 40%) scale(1); opacity: 1 } 100% { transform: translate(-50%, 40%); opacity: 0 } }
+        @keyframes brawl-squash { 0% { transform: none } 15% { transform: translateY(25%) scale(1.3, .55) } 45% { transform: translateY(10%) scale(.9, 1.1) rotate(-6deg) } 70% { transform: scale(1.05, .95) rotate(4deg) } 100% { transform: none } }
+        @keyframes brawl-banner { 0% { transform: scale(2.4) rotate(-6deg); opacity: 0 } 25% { transform: scale(.95) rotate(-6deg); opacity: 1 } 35% { transform: scale(1.05) rotate(-6deg) } 80% { opacity: 1 } 100% { transform: scale(1) rotate(-6deg); opacity: 0 } }
         @keyframes brawl-in { from { transform: scale(2.2); opacity: 0 } to { transform: scale(1); opacity: 1 } }
       `}</style>
       <div className="w-[min(94vw,150vmin)] rounded-[2vmin] bg-gray-950 ring-2 ring-red-600/60 shadow-2xl p-[3vmin] flex flex-col gap-[2.5vmin]"
@@ -194,6 +219,14 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
           {side(0)}
           <div className="self-center text-[6vmin] font-black text-yellow-400" style={{ animation: 'brawl-in .5s ease-out' }}>VS</div>
           {side(1)}
+          {fx?.kind === 'greg' && (
+            <div key={`b${fx.key}`} className="absolute inset-x-0 top-[38%] grid place-items-center pointer-events-none z-10">
+              <p className="text-[9vmin] font-black text-yellow-300 tracking-tight"
+                style={{ animation: 'brawl-banner 1.8s ease-out 0.7s both', textShadow: '0 0 3vmin #f59e0b, 0 0.6vmin 0 #7c2d12' }}>
+                REINSPECTION!
+              </p>
+            </div>
+          )}
           {turn === null && winner === null && (
             <div className="absolute inset-0 grid place-items-center pointer-events-none">
               <p className="text-[11vmin] font-black text-yellow-400 drop-shadow-[0_0_3vmin_#f59e0b]" style={{ animation: 'brawl-in .6s ease-out' }}>FIGHT!</p>
