@@ -7,7 +7,7 @@ const router = express.Router()
 
 // Profile shown when someone taps a tech's photo on the after-the-fact TV screen. Free text,
 // only these keys are kept; empty values are dropped.
-const PROFILE_KEYS = { role: 80, since: 20, specialties: 200, languages: 120, about: 600, funFact: 300 }
+const PROFILE_KEYS = { role: 80, since: 20, specialties: 200, languages: 120, about: 600, funFact: 300, fightClass: 20 } // fightClass: their job title in the Head 2 Head easter egg (frontend/src/lib/fightClasses.js)
 function cleanProfile(p) {
   if (!p || typeof p !== 'object') return null
   const out = {}

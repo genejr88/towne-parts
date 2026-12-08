@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { fightClassLabel } from '@/lib/fightClasses'
 
 // Easter egg on the ATF TV (tap the disco ball 3 times): two random crew heads go head to head with
 // whatever's lying around a body shop. Every roll (who goes first, which item, hit/miss/crit,
@@ -51,6 +52,59 @@ const PAUL_ODDS = 0.015
 const PAUL_PHOTO = '/brawl/paul.webp'
 const FIRE_AT = 2.6 // s into the sequence when the slip lands and the fighter is gone
 
+// Signature moves by job title (picked per tech in Admin → Technicians). When a fighter has a
+// title, CLASS_MOVE_ODDS of their turns are one of these instead of a shop item. They never miss.
+//   hit: damage · multi: several small hits · stun: damage + target loses their next turn
+//   drain: damage, and the attacker heals half of it · shield: next hit taken is halved
+//   focus: the attacker's next attack is a guaranteed critical · heal: HP back
+const CLASS_MOVE_ODDS = 0.22
+const CLASS_MOVES = {
+  body: [
+    { name: 'Panel Beater', icon: '🔨', type: 'multi', hits: 3, dmg: [4, 8], verb: 'hammers out {d} like a door ding' },
+    { name: 'Pull & Weld', icon: '🧲', type: 'hit', dmg: [14, 22], verb: 'pulls {d} straight and welds them in place' },
+  ],
+  paint: [
+    { name: 'Overspray', icon: '🌫️', type: 'stun', dmg: [6, 10], verb: 'fogs {d} in overspray', stunned: 'is still wiping overspray out of their eyes' },
+    { name: 'Triple Clear', icon: '✨', type: 'shield', verb: 'lays down three coats of clear. Shiny AND protected' },
+  ],
+  prep: [
+    { name: 'Block Sand', icon: '🧱', type: 'multi', hits: 3, dmg: [3, 7], verb: 'block-sands {d} down to bare metal' },
+    { name: 'Mask Job', icon: '🎞️', type: 'stun', dmg: [4, 8], verb: 'masks {d} up so tight they can’t move', stunned: 'is still taped to the booth wall' },
+  ],
+  frame: [
+    { name: 'Three-Way Pull', icon: '⛓️', type: 'hit', dmg: [16, 24], verb: 'chains {d} to the rack and pulls three directions' },
+    { name: 'Measure Twice', icon: '📐', type: 'focus', verb: 'measures twice… the next hit will be dead on spec' },
+  ],
+  mech: [
+    { name: 'Impact Gun', icon: '🔧', type: 'multi', hits: 4, dmg: [2, 6], verb: 'BRRRRT. Impact-guns {d}' },
+    { name: 'Check Engine Light', icon: '🚨', type: 'stun', dmg: [5, 9], verb: 'throws a check engine light on {d}', stunned: 'is still trying to clear the code' },
+  ],
+  detail: [
+    { name: 'Clay Bar', icon: '🧽', type: 'drain', dmg: [8, 14], verb: 'clay-bars {d} and steals their shine' },
+    { name: 'Ceramic Coat', icon: '💎', type: 'shield', verb: 'ceramic-coats themselves. Nothing sticks' },
+  ],
+  estimator: [
+    { name: 'Supplement Approved', icon: '📑', type: 'heal', heal: [18, 26], verb: 'writes themselves a supplement and gets it approved' },
+    { name: 'Written Off', icon: '🖊️', type: 'hit', dmg: [15, 24], verb: 'writes {d} off on the estimate' },
+  ],
+  parts: [
+    { name: 'Wrong Part', icon: '📦', type: 'stun', dmg: [5, 9], verb: 'hands {d} the wrong part', stunned: 'is still on hold sending the wrong part back' },
+    { name: 'Core Charge', icon: '💲', type: 'drain', dmg: [10, 16], verb: 'hits {d} with a core charge and pockets it' },
+  ],
+}
+
+// The winner stays on as champ (saved on this TV) and the next fight is them vs a new challenger.
+// Every win in a row adds a small buff, capped so a long streak can still be broken.
+const CHAMP_KEY = 'atf-brawl-champ'
+const BUFF_HP = 5 // extra max HP per win in a row
+const BUFF_DMG = 0.05 // extra damage per win in a row (5%)
+const BUFF_CAP = 4 // buff stops growing after 4 wins: +20 HP, +20% damage
+const loadChamp = () => {
+  try { const c = JSON.parse(localStorage.getItem(CHAMP_KEY)); return c?.name ? c : null } catch { return null }
+}
+const saveChamp = (c) => { try { c ? localStorage.setItem(CHAMP_KEY, JSON.stringify(c)) : localStorage.removeItem(CHAMP_KEY) } catch { /* private mode */ } }
+const freshStatus = () => [{ stun: null, shield: false, focus: false }, { stun: null, shield: false, focus: false }]
+
 // Truly random float in [0, 1)
 function rand() {
   const a = new Uint32Array(1)
@@ -61,34 +115,62 @@ const pick = (arr) => arr[Math.floor(rand() * arr.length)]
 const roll = ([lo, hi]) => lo + Math.floor(rand() * (hi - lo + 1))
 const first = (name) => String(name || '').trim().split(/\s+/)[0] || '?'
 
-function pickFighters(crew) {
+// The champ (if they're still on the crew) defends on the left against a random challenger
+function pickFighters(crew, champName) {
   const pool = [...crew]
   if (pool.length < 2) pool.push({ name: 'The Frame Machine', photo: null })
-  const a = pool.splice(Math.floor(rand() * pool.length), 1)[0]
+  const ci = champName ? pool.findIndex((c) => c.name === champName) : -1
+  const a = pool.splice(ci >= 0 ? ci : Math.floor(rand() * pool.length), 1)[0]
   const b = pool[Math.floor(rand() * pool.length)]
   return [a, b]
 }
 
 export default function HeadBrawl({ crew, onClose, Avatar }) {
-  const [fighters, setFighters] = useState(() => pickFighters(crew))
+  const [fighters, setFighters] = useState(() => pickFighters(crew, loadChamp()?.name))
+  const fightersRef = useRef(fighters)
+  fightersRef.current = fighters
+  const [ranks, setRanks] = useState([{ streak: 0, stacks: 0 }, { streak: 0, stacks: 0 }]) // champ streak + buff, fixed per fight
   const [hp, setHp] = useState([HP, HP])
   const [turn, setTurn] = useState(null) // whose go it is (0 / 1); null = intro
   const [log, setLog] = useState([])
-  const [fx, setFx] = useState(null) // { attacker, target, text, kind, key }
+  const [fx, setFx] = useState(null) // { attacker, target, text, kind, key, banner }
   const [winner, setWinner] = useState(null)
   const hpRef = useRef(hp)
   hpRef.current = hp
+  const status = useRef(freshStatus()) // stun / shield / focus per fighter
   const pending = useRef(null) // the delayed "you're fired" reveal, cancelled on rematch / close
   useEffect(() => () => clearTimeout(pending.current), [])
+  const maxHp = ranks.map((r) => HP + r.stacks * BUFF_HP)
 
   const start = useCallback((newFighters) => {
     clearTimeout(pending.current)
+    const fs = newFighters || fightersRef.current
     if (newFighters) setFighters(newFighters)
-    setHp([HP, HP]); setLog([]); setFx(null); setWinner(null); setTurn(null)
+    const champ = loadChamp()
+    const r = fs.map((f) => (champ && f.name === champ.name ? { streak: champ.streak, stacks: Math.min(champ.streak, BUFF_CAP) } : { streak: 0, stacks: 0 }))
+    setRanks(r)
+    setHp(r.map((x) => HP + x.stacks * BUFF_HP))
+    status.current = freshStatus()
+    setLog([]); setFx(null); setWinner(null); setTurn(null)
     const t = setTimeout(() => setTurn(rand() < 0.5 ? 0 : 1), 1500)
     return () => clearTimeout(t)
   }, [])
   useEffect(() => start(), [start])
+
+  // Fight over: the winner becomes (or stays) champ on this TV
+  const crown = (w, why) => {
+    const l = 1 - w
+    const wn = fighters[w].name, ln = fighters[l].name
+    const champ = loadChamp()
+    const streak = champ && champ.name === wn ? champ.streak + 1 : 1
+    saveChamp({ name: wn, streak })
+    setWinner(w)
+    let belt
+    if (champ && champ.name === ln) belt = `👑 ${first(wn)} ends ${first(ln)}’s ${champ.streak}-win streak and takes the belt!`
+    else if (streak === 1) belt = `👑 ${first(wn)} is the new champ. Next challenger, step up.`
+    else belt = `🔥 ${first(wn)} is on a ${streak}-win streak${streak <= BUFF_CAP ? ` (buff now +${Math.min(streak, BUFF_CAP) * BUFF_HP} HP, +${Math.round(Math.min(streak, BUFF_CAP) * BUFF_DMG * 100)}% dmg)` : ' (buff maxed out)'}`
+    setLog((x) => [belt, ...why, ...x].slice(0, 7))
+  }
 
   // One move per tick
   useEffect(() => {
@@ -96,56 +178,109 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
     const t = setTimeout(() => {
       const me = turn, them = 1 - turn
       const A = first(fighters[me].name), D = first(fighters[them].name)
+      const st = status.current
+      const key = Math.random()
+
+      // Stunned last turn: lose this one
+      if (st[me].stun) {
+        const why = st[me].stun
+        st[me].stun = null
+        setFx({ attacker: me, target: me, text: '💫', kind: 'stunned', icon: null, key })
+        setLog((l) => [`💫 ${A} ${why}… loses a turn`, ...l].slice(0, 7))
+        setTurn(them)
+        return
+      }
+
+      const mult = 1 + ranks[me].stacks * BUFF_DMG
+      let shielded = false
+      // Final damage for one blow: crit, champ buff, then the target's shield (used up by the hit)
+      const blow = (base, crit) => {
+        let d = Math.round(base * (crit ? 2 : 1) * mult)
+        if (st[them].shield) { d = Math.ceil(d / 2); st[them].shield = false; shielded = true }
+        return d
+      }
+      const takeFocus = () => { const f = st[me].focus; st[me].focus = false; return f }
+
       const paul = rand() < PAUL_ODDS
       const greg = !paul && rand() < GREG_ODDS
-      const item = paul ? { icon: '🐀' } : greg ? { icon: '📋' } : pick(ITEMS)
+      const moves = CLASS_MOVES[fighters[me].title]
+      const special = !paul && !greg && moves && rand() < CLASS_MOVE_ODDS ? pick(moves) : null
+      const item = paul ? { icon: '🐀' } : greg ? { icon: '📋' } : special || pick(ITEMS)
       const next = [...hpRef.current]
-      let line, kind, text, target = them
+      let line, kind, text, target = them, banner = null
+      const shieldNote = () => (shielded ? ` (🛡️ halved)` : '')
       if (paul) {
         next[them] = 0
         kind = 'paul'; text = 'FIRED'
         line = `🐀 ${A} snitches to Paul…`
       } else if (greg) {
-        const dmg = roll(GREG_DMG) * 2
+        const dmg = Math.round(roll(GREG_DMG) * 2 * mult) // Greg ignores shields: it's a reinspection
         next[them] = Math.max(0, next[them] - dmg)
         kind = 'greg'; text = `-${dmg}`
         line = `📋 ${A} calls in Greg Saunders… REINSPECTION! CRITICAL on ${D} (−${dmg})`
+      } else if (special) {
+        banner = special.name
+        const tag = `⭐ ${A} uses ${special.name.toUpperCase()}: ${special.verb.replace('{d}', D)}`
+        if (special.type === 'shield') {
+          st[me].shield = true
+          target = me; kind = 'buff'; text = '🛡️'
+          line = `${tag} (🛡️ next hit halved)`
+        } else if (special.type === 'focus') {
+          st[me].focus = true
+          target = me; kind = 'buff'; text = '🎯'
+          line = `${tag} (🎯 next hit crits)`
+        } else if (special.type === 'heal') {
+          const h = Math.min(roll(special.heal), maxHp[me] - next[me])
+          next[me] += h
+          target = me; kind = 'heal'; text = `+${h}`
+          line = `${tag} (+${h} HP)`
+        } else {
+          const crit = takeFocus()
+          let dmg = 0
+          const hits = special.type === 'multi' ? special.hits : 1
+          for (let i = 0; i < hits; i++) dmg += blow(roll(special.dmg), crit && i === 0)
+          next[them] = Math.max(0, next[them] - dmg)
+          kind = crit ? 'crit' : 'hit'; text = `-${dmg}`
+          let extra = hits > 1 ? ` ×${hits}` : ''
+          if (special.type === 'drain') {
+            const h = Math.min(Math.ceil(dmg / 2), maxHp[me] - next[me])
+            next[me] += h
+            extra += h > 0 ? `, heals ${h}` : ''
+          }
+          if (special.type === 'stun' && next[them] > 0) st[them].stun = special.stunned
+          line = `${crit ? 'CRITICAL! ' : ''}${tag}${extra} (−${dmg})${shieldNote()}`
+        }
       } else if (item.heal) {
-        const h = Math.min(roll(item.heal), HP - next[me])
+        const h = Math.min(roll(item.heal), maxHp[me] - next[me])
         next[me] += h
         target = me
         kind = 'heal'; text = `+${h}`
         line = h > 0 ? `${item.icon} ${A} ${item.verb} (+${h} HP)` : `${item.icon} ${A} ${item.verb}… already at full HP, wasted turn`
-      } else if (rand() < MISS_ODDS) {
+      } else if (!st[me].focus && rand() < MISS_ODDS) {
         kind = 'miss'; text = 'MISS'
         line = `${item.icon} ${A} swings the ${item.name}… ${D} dodges it`
       } else {
-        const crit = rand() < CRIT_ODDS
-        const dmg = roll(item.dmg) * (crit ? 2 : 1)
+        const crit = takeFocus() || rand() < CRIT_ODDS
+        const dmg = blow(roll(item.dmg), crit)
         next[them] = Math.max(0, next[them] - dmg)
         kind = crit ? 'crit' : 'hit'; text = `-${dmg}`
-        line = `${item.icon} ${crit ? 'CRITICAL! ' : ''}${A} ${item.verb.replace('{d}', D)} (−${dmg})`
+        line = `${item.icon} ${crit ? 'CRITICAL! ' : ''}${A} ${item.verb.replace('{d}', D)} (−${dmg})${shieldNote()}`
       }
-      setFx({ attacker: me, target, text, kind, icon: item.icon, key: Math.random() })
+      setFx({ attacker: me, target, text, kind, icon: item.icon, key, banner })
       setLog((l) => [line, ...l].slice(0, 7))
       if (kind === 'paul') {
         // Don't give it away: the HP, the log and the crown only change when the slip lands
         setTurn(-1)
         pending.current = setTimeout(() => {
           setHp(next)
-          setWinner(me)
-          setLog((l) => [
-            `🏆 ${first(fighters[me].name)} wins… ${D} is cleaning out their locker.`,
-            `📄 Paul fires ${D} on the spot. INSTANT DEATH`, ...l].slice(0, 7))
+          crown(me, [`🏆 ${A} wins… ${D} is cleaning out their locker.`, `📄 Paul fires ${D} on the spot. INSTANT DEATH`])
         }, FIRE_AT * 1000)
         return
       }
       setHp(next)
-      if (next[them] <= 0) {
-        setWinner(me)
-        setLog((l) => [`🏆 ${first(fighters[me].name)} wins! ${D} is going to need a rental.`, ...l].slice(0, 7))
-      } else setTurn(them)
-    }, fx?.kind === 'greg' ? GREG_MS : TURN_MS)
+      if (next[them] <= 0) crown(me, [`🏆 ${A} wins! ${D} is going to need a rental.`])
+      else setTurn(them)
+    }, fx?.kind === 'greg' ? GREG_MS : fx?.banner ? TURN_MS + 400 : TURN_MS)
     return () => clearTimeout(t)
   }, [turn, winner, fighters]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -167,21 +302,33 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
 
   const side = (i) => {
     const f = fighters[i]
-    const pct = (hp[i] / HP) * 100
+    const pct = (hp[i] / maxHp[i]) * 100
+    const title = fightClassLabel(f.title)
+    const rank = ranks[i]
     const lunging = fx && fx.attacker === i && fx.kind !== 'heal' && fx.target !== i
     const hit = fx && fx.target === i && (fx.kind === 'hit' || fx.kind === 'crit' || fx.kind === 'greg')
     const slammed = fx && fx.target === i && fx.kind === 'greg'
     const fired = fx && fx.target === i && fx.kind === 'paul'
+    const buffed = fx && fx.target === i && fx.kind === 'buff'
+    const dazed = fx && fx.target === i && fx.kind === 'stunned'
     const dir = i === 0 ? 1 : -1
     const ko = winner !== null && winner !== i
     return (
       <div className="flex-1 min-w-0 flex flex-col items-center gap-[1.6vmin]">
         <p className="text-[3.4vmin] font-black text-white truncate max-w-full">{f.name}{winner === i && ' 👑'}</p>
+        <p className="-mt-[1.4vmin] text-[2.1vmin] font-bold truncate max-w-full">
+          <span className="text-amber-400">{title || 'Shop hand'}</span>
+          {rank.streak > 0 && (
+            <span className="text-yellow-300"> · 👑 champ, {rank.streak} {rank.streak === 1 ? 'win' : 'wins'}
+              <span className="text-gray-400"> (+{rank.stacks * BUFF_HP} HP, +{Math.round(rank.stacks * BUFF_DMG * 100)}% dmg{rank.stacks >= BUFF_CAP ? ', maxed' : ''})</span>
+            </span>
+          )}
+        </p>
         <div className="w-full max-w-[34vmin] h-[2.6vmin] rounded-full bg-gray-800 overflow-hidden ring-1 ring-gray-700">
           <div className="h-full transition-all duration-500"
             style={{ width: `${pct}%`, background: pct > 50 ? '#22c55e' : pct > 25 ? '#eab308' : '#ef4444' }} />
         </div>
-        <p className="text-[2.4vmin] font-bold text-gray-300 tabular-nums">{hp[i]} / {HP} HP</p>
+        <p className="text-[2.4vmin] font-bold text-gray-300 tabular-nums">{hp[i]} / {maxHp[i]} HP</p>
         <div className="relative" style={{ width: '24vmin', height: '24vmin' }}>
           <div key={fx?.key ?? 'idle'} className="w-full h-full"
             style={{
@@ -190,8 +337,10 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
                 : lunging ? `brawl-lunge-${dir > 0 ? 'r' : 'l'} 0.45s ease-out`
                 : slammed ? 'brawl-squash 0.7s ease-out 0.75s both'
                 : hit ? 'brawl-shake 0.45s ease-in-out'
+                : dazed ? 'brawl-dazed 1.1s ease-in-out'
                 : 'brawl-idle 1.1s ease-in-out infinite',
-              filter: fired ? undefined : hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)' : undefined,
+              filter: fired ? undefined : hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)'
+                : buffed ? 'drop-shadow(0 0 2.5vmin #38bdf8)' : dazed ? 'grayscale(.6) drop-shadow(0 0 2vmin #a78bfa)' : undefined,
             }}>
             <Avatar name={f.name} photo={f.photo} size="24vmin" />
           </div>
@@ -205,13 +354,13 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
               style={{
                 fontSize: fx.kind === 'crit' || fx.kind === 'greg' ? '7vmin' : '5vmin',
                 zIndex: 6,
-                color: fx.kind === 'heal' ? '#4ade80' : fx.kind === 'miss' ? '#cbd5e1' : '#f87171',
+                color: fx.kind === 'heal' ? '#4ade80' : fx.kind === 'miss' ? '#cbd5e1' : fx.kind === 'buff' ? '#38bdf8' : fx.kind === 'stunned' ? '#c4b5fd' : '#f87171',
                 animation: `brawl-float 1.1s ease-out ${slammed ? '0.75s both' : 'forwards'}`, textShadow: '0 0.4vmin 1vmin #000',
               }}>
               {fx.text}
             </span>
           )}
-          {fx && fx.attacker === i && (
+          {fx && fx.attacker === i && fx.icon && (
             <span key={`i${fx.key}`} className="absolute pointer-events-none"
               style={{ fontSize: '7vmin', top: '30%', [i === 0 ? 'right' : 'left']: '-6vmin', animation: 'brawl-pop 0.9s ease-out forwards' }}>
               {fx.icon}
@@ -245,9 +394,10 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         @keyframes brawl-fired-r { 0% { transform: none } 20% { transform: translate(-5%, -10%) rotate(-20deg) scale(1.1) } 100% { transform: translate(260%, -160%) rotate(900deg) scale(.15); opacity: 0 } }
         @keyframes brawl-quake { 0%, 100% { transform: none } 15% { transform: translate(-1.2vmin, .8vmin) } 30% { transform: translate(1.2vmin, -.8vmin) } 45% { transform: translate(-.8vmin, -.6vmin) } 60% { transform: translate(.8vmin, .6vmin) } 75% { transform: translate(-.4vmin, .3vmin) } }
         @keyframes brawl-late { from { opacity: 0; transform: translateY(1vmin) } to { opacity: 1; transform: none } }
+        @keyframes brawl-dazed { 0%,100% { transform: none } 25% { transform: rotate(-10deg) translateY(4%) } 50% { transform: rotate(8deg) } 75% { transform: rotate(-5deg) translateY(2%) } }
         @keyframes brawl-in { from { transform: scale(2.2); opacity: 0 } to { transform: scale(1); opacity: 1 } }
       `}</style>
-      <div className="w-[min(94vw,150vmin)] rounded-[2vmin] bg-gray-950 ring-2 ring-red-600/60 shadow-2xl p-[3vmin] flex flex-col gap-[2.5vmin]"
+      <div className="w-[min(94vw,150vmin)] rounded-[2vmin] bg-gray-950 ring-2 ring-red-600/60 shadow-2xl p-[2.6vmin] flex flex-col gap-[2vmin]"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <p className="text-[4vmin] font-black tracking-tight text-red-500">HEAD 2 HEAD <span className="text-gray-500 text-[2.4vmin] font-bold">· body shop brawl</span></p>
@@ -264,6 +414,14 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
               <p className="text-[9vmin] font-black text-yellow-300 tracking-tight"
                 style={{ animation: 'brawl-banner 1.8s ease-out 0.7s both', textShadow: '0 0 3vmin #f59e0b, 0 0.6vmin 0 #7c2d12' }}>
                 REINSPECTION!
+              </p>
+            </div>
+          )}
+          {fx?.banner && (
+            <div key={`s${fx.key}`} className="absolute inset-x-0 top-[40%] grid place-items-center pointer-events-none z-10">
+              <p className="text-[5.5vmin] font-black text-sky-300 tracking-tight whitespace-nowrap"
+                style={{ animation: 'brawl-banner 1.5s ease-out both', textShadow: '0 0 3vmin #0284c7, 0 0.5vmin 0 #0c4a6e' }}>
+                {fx.icon} {fx.banner.toUpperCase()}!
               </p>
             </div>
           )}
@@ -309,7 +467,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         <div className="min-h-[24vmin] rounded-[1.2vmin] bg-black/50 ring-1 ring-gray-800 p-[2vmin] space-y-[0.6vmin]">
           {log.length === 0 && <p className="text-[2.4vmin] text-gray-500">Picking up tools…</p>}
           {log.map((l, i) => (
-            <p key={log.length - i} className={`text-[2.4vmin] leading-snug ${i === 0 ? 'text-white font-bold' : 'text-gray-400'}`}
+            <p key={log.length - i} className={`text-[2.4vmin] leading-snug ${i === 0 ? 'text-white font-bold' : 'text-gray-400 truncate'}`}
               style={{ opacity: 1 - i * 0.12 }}>{l}</p>
           ))}
         </div>
@@ -317,8 +475,12 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         {winner !== null && (
           <div className="flex gap-[2vmin] justify-center"
             style={{ animation: `brawl-late .4s ease-out ${fx?.kind === 'paul' ? 1.4 : 0}s both` }}>
-            <button onClick={() => start()} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-red-600 hover:bg-red-500 text-white font-black text-[2.8vmin]">Rematch</button>
-            <button onClick={() => start(pickFighters(crew))} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-gray-800 hover:bg-gray-700 text-white font-black text-[2.8vmin]">New fighters</button>
+            <button onClick={() => start(pickFighters(crew, fighters[winner].name))} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-red-600 hover:bg-red-500 text-white font-black text-[2.8vmin]">Next challenger</button>
+            <button onClick={() => start()} className="px-[3vmin] py-[1.6vmin] rounded-[1.2vmin] bg-gray-800 hover:bg-gray-700 text-white font-black text-[2.8vmin]">Rematch</button>
+            <button onClick={() => { saveChamp(null); start(pickFighters(crew, null)) }}
+              className="self-center px-[1vmin] text-[1.9vmin] text-gray-500 hover:text-gray-300 underline">
+              Reset the belt
+            </button>
           </div>
         )}
       </div>

@@ -18,7 +18,7 @@ async function crewPhotos() {
 function photoFor(photos, tech, size = 160) {
   const n = String(tech || '').trim().toLowerCase()
   if (!n) return null
-  const first = n.split(/s+/)[0]
+  const first = n.split(/\s+/)[0]
   let url = photos[n] || photos[NAME_ALIASES[n]] || photos[first] || photos[NAME_ALIASES[first]] || null
   // Cloudinary: ask for a small square face crop instead of the full photo
   if (url && url.includes('/image/upload/')) url = url.replace('/image/upload/', `/image/upload/c_thumb,g_face,w_${size},h_${size}/`)

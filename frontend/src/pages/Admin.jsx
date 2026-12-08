@@ -11,6 +11,7 @@ import Modal from '@/components/ui/Modal'
 import Badge from '@/components/ui/Badge'
 import Spinner from '@/components/ui/Spinner'
 import EmptyState from '@/components/ui/EmptyState'
+import { FIGHT_CLASSES } from '@/lib/fightClasses'
 
 // ── Vendors ────────────────────────────────────────────────────────────────────
 function VendorModal({ open, onClose, vendor = null }) {
@@ -565,6 +566,10 @@ function TechnicianModal({ open, onClose, tech = null }) {
             <label className="text-sm font-medium text-gray-300">Fun fact</label>
             <textarea rows={2} value={profile.funFact || ''} onChange={setP('funFact')} maxLength={300} className={area} placeholder="Something the crew would laugh at" />
           </div>
+          <Select label="Job title in Head 2 Head (the TV's hidden brawl game)" value={profile.fightClass || ''} onChange={setP('fightClass')}>
+            <option value="">None (shop items only)</option>
+            {FIGHT_CLASSES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+          </Select>
         </div>
         <div className="flex gap-3 pt-2">
           <Button variant="secondary" onClick={onClose} className="flex-1">Cancel</Button>
