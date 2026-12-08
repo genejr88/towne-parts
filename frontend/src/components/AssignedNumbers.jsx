@@ -11,6 +11,7 @@ import Spinner from '@/components/ui/Spinner'
 const PROGRAMS = {
   BMW: { key: 'BMW', label: 'BMW', numberLabel: 'M#' },
   GENESIS_FAIRFIELD: { key: 'GENESIS_FAIRFIELD', label: 'Genesis of Fairfield', numberLabel: 'GF#' },
+  GFI: { key: 'GFI', label: 'GFI', numberLabel: 'GFI#' },
 }
 const PROGRAM_LIST = Object.values(PROGRAMS)
 

@@ -7,6 +7,7 @@ const prisma = new PrismaClient()
 const SEQUENCES = [
   { program: 'BMW',               prefix: 'M',  current: 1129, padLength: 0 },
   { program: 'GENESIS_FAIRFIELD', prefix: 'GF', current: 0,    padLength: 4 },
+  { program: 'GFI',               prefix: 'GFI', current: 0,   padLength: 3 }, // GFI001, GFI002…
 ]
 
 async function main() {
