@@ -67,6 +67,8 @@ router.get('/', requireAuth, async (req, res) => {
       const s = search.trim()
       where.OR = [
         { roNumber: { contains: s, mode: 'insensitive' } },
+        { ownerName: { contains: s, mode: 'insensitive' } },
+        { claimNumber: { contains: s, mode: 'insensitive' } },
         { vehicleMake: { contains: s, mode: 'insensitive' } },
         { vehicleModel: { contains: s, mode: 'insensitive' } },
         { vehicleColor: { contains: s, mode: 'insensitive' } },
