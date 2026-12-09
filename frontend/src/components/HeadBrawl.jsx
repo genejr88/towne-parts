@@ -62,6 +62,17 @@ const VITALI_FIRST = 0.75 // s: the first strike lands
 const VITALI_EVERY = 0.3 // s between strikes
 const VITALI_REVEAL = VITALI_FIRST + 6 * VITALI_EVERY + 0.3 // HP drops just after the 7th dent
 const VIT_DUR = 3.6 // s: Vitali's whole visit
+// Rare move: "OUR OF STOCK" (shop inside joke, typo intentional). Mykola from parts checks the
+// system and the other fighter is OUR OF STOCK: a big hit (crit-sized, the champ buff applies,
+// a shield halves it), a box drops on them and they're on backorder, so they lose their next turn.
+// Anyone can call him in (~3% of turns, never on Mykola himself); if Mykola is fighting, he uses
+// it ~12% of his turns.
+// Uses Mykola's headshot if he's on the crew with a photo.
+const MYKOLA_ODDS = 0.03
+const MYKOLA_SELF_ODDS = 0.12
+const MYKOLA_DMG = [15, 20] // doubled: 30–40
+const MYKOLA_MS = 2800 // the next turn waits for the stamp
+const isMykola = (name) => /^mykola/i.test(name || '')
 const STRIKES = Array.from({ length: 7 }, (_, j) => VITALI_FIRST + j * VITALI_EVERY)
 // The target bends over (rear toward Vitali) and jolts on every strike. s = 1 when Vitali is on the left.
 const bendKeyframes = (name, s) => {
@@ -160,6 +171,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
   const [winner, setWinner] = useState(null)
   const [round, setRound] = useState(0) // bumps every new fight, so the fighters slide back in
   const vitaliPhoto = crew.find((c) => /^vitali/i.test(c.name || ''))?.photo || null
+  const mykolaPhoto = crew.find((c) => isMykola(c.name))?.photo || null
   const hpRef = useRef(hp)
   hpRef.current = hp
   const status = useRef(freshStatus()) // stun / shield / focus per fighter
@@ -230,8 +242,10 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
       const greg = !paul && rand() < GREG_ODDS
       const moves = CLASS_MOVES[fighters[me].title]
       const vitali = !paul && !greg && rand() < VITALI_ODDS
-      const special = !paul && !greg && !vitali && moves && rand() < CLASS_MOVE_ODDS ? pick(moves) : null
-      const item = paul ? { icon: '🐀' } : greg ? { icon: '📋' } : vitali ? { icon: '🔨' } : special || pick(ITEMS)
+      const selfMykola = isMykola(fighters[me].name)
+      const mykola = !paul && !greg && !vitali && !isMykola(fighters[them].name) && rand() < (selfMykola ? MYKOLA_SELF_ODDS : MYKOLA_ODDS)
+      const special = !paul && !greg && !vitali && !mykola && moves && rand() < CLASS_MOVE_ODDS ? pick(moves) : null
+      const item = paul ? { icon: '🐀' } : greg ? { icon: '📋' } : vitali ? { icon: '🔨' } : mykola ? { icon: '📦' } : special || pick(ITEMS)
       const next = [...hpRef.current]
       let line, kind, text, target = them, banner = null, hits = null
       const shieldNote = () => (shielded ? ` (🛡️ halved)` : '')
@@ -250,6 +264,14 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         next[them] = Math.max(0, next[them] - dmg)
         kind = 'vitali'; text = `-${dmg}`
         line = `🔨 ${A} calls in Vitali… 7 DENTS! He hammers ${D}’s rear bumper seven times (−${dmg})${shieldNote()}`
+      } else if (mykola) {
+        const dmg = blow(roll(MYKOLA_DMG), true)
+        next[them] = Math.max(0, next[them] - dmg)
+        if (next[them] > 0) st[them].stun = 'is on backorder'
+        kind = 'mykola'; text = `-${dmg}`
+        line = selfMykola
+          ? `📦 ${A} checks the system… sorry, ${D} is OUR OF STOCK! (−${dmg})${shieldNote()}`
+          : `📦 ${A} calls in Mykola from parts… "${D}? ${D} is OUR OF STOCK." (−${dmg})${shieldNote()}`
       } else if (special) {
         banner = special.name
         const tag = `⭐ ${A} uses ${special.name.toUpperCase()}: ${special.verb.replace('{d}', D)}`
@@ -320,9 +342,9 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         return
       }
       setHp(next)
-      if (next[them] <= 0) crown(me, [`🏆 ${A} wins! ${D} is going to need a rental.`])
+      if (next[them] <= 0) crown(me, [kind === 'mykola' ? `🏆 ${A} wins! ${D} is OUR OF STOCK. ETA: unknown.` : `🏆 ${A} wins! ${D} is going to need a rental.`])
       else setTurn(them)
-    }, fx?.kind === 'greg' ? GREG_MS : fx?.banner ? TURN_MS + 400 : TURN_MS)
+    }, fx?.kind === 'greg' ? GREG_MS : fx?.kind === 'mykola' ? MYKOLA_MS : fx?.banner ? TURN_MS + 400 : TURN_MS)
     return () => clearTimeout(t)
   }, [turn, winner, fighters]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -354,6 +376,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
     const buffed = fx && fx.target === i && fx.kind === 'buff'
     const dazed = fx && fx.target === i && fx.kind === 'stunned'
     const dented = fx && fx.target === i && fx.kind === 'vitali'
+    const stocked = fx && fx.target === i && fx.kind === 'mykola'
     const crit = fx && fx.target === i && fx.kind === 'crit'
     const dir = i === 0 ? 1 : -1
     const ko = winner !== null && winner !== i
@@ -383,10 +406,11 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
                 : dented ? `brawl-bend-${i === 0 ? 'l' : 'r'} ${VIT_DUR}s ease-in-out both`
                 : lunging ? `brawl-lunge-${dir > 0 ? 'r' : 'l'} 0.45s ease-out`
                 : slammed ? 'brawl-squash 0.7s ease-out 0.75s both'
+                : stocked ? 'brawl-squash 0.7s ease-out 0.9s both'
                 : hit ? 'brawl-shake 0.45s ease-in-out'
                 : dazed ? 'brawl-dazed 1.1s ease-in-out'
                 : 'brawl-idle 1.1s ease-in-out infinite',
-              filter: fired ? undefined : hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)'
+              filter: fired ? undefined : stocked ? 'grayscale(.5) drop-shadow(0 0 2vmin #f59e0b)' : hit ? 'drop-shadow(0 0 2vmin #ef4444)' : fx?.target === i && fx.kind === 'heal' ? 'drop-shadow(0 0 2vmin #22c55e)'
                 : buffed ? 'drop-shadow(0 0 2.5vmin #38bdf8)' : dazed ? 'grayscale(.6) drop-shadow(0 0 2vmin #a78bfa)' : undefined,
             }}>
             <Avatar name={f.name} photo={f.photo} size="24vmin" />
@@ -399,10 +423,10 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
           {fx && fx.target === i && !fired && (
             <span key={`n${fx.key}`} className="absolute left-1/2 top-0 font-black pointer-events-none"
               style={{
-                fontSize: fx.kind === 'crit' || fx.kind === 'greg' ? '7vmin' : '5vmin',
+                fontSize: fx.kind === 'crit' || fx.kind === 'greg' || fx.kind === 'mykola' ? '7vmin' : '5vmin',
                 zIndex: 6,
                 color: fx.kind === 'heal' ? '#4ade80' : fx.kind === 'miss' ? '#cbd5e1' : fx.kind === 'buff' ? '#38bdf8' : fx.kind === 'stunned' ? '#c4b5fd' : '#f87171',
-                animation: `brawl-float 1.1s ease-out ${slammed ? '0.75s both' : dented ? `${VITALI_REVEAL - 0.2}s both` : 'forwards'}`, textShadow: '0 0.4vmin 1vmin #000',
+                animation: `brawl-float 1.1s ease-out ${slammed ? '0.75s both' : stocked ? '1.1s both' : dented ? `${VITALI_REVEAL - 0.2}s both` : 'forwards'}`, textShadow: '0 0.4vmin 1vmin #000',
               }}>
               {fx.text}
             </span>
@@ -413,6 +437,28 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
               <Sparks key={`sp${fx.key}`} color={crit ? '#f87171' : '#fbbf24'} count={crit ? 22 : 14} size={crit ? 1.4 : 1} />
               <ComicBurst key={`cb${fx.key}`} crit={crit} />
             </>
+          )}
+          {/* OUR OF STOCK: Mykola pops up, a parts box drops on the target, then the stamp */}
+          {stocked && (
+            <div key={`m${fx.key}`} className="absolute inset-0 pointer-events-none" style={{ zIndex: 8 }}>
+              {!isMykola(fighters[1 - i].name) && (
+                <div className="absolute flex flex-col items-center" style={{ bottom: '-4%', [i === 0 ? 'right' : 'left']: '88%', animation: `myk-in-${i === 0 ? 'l' : 'r'} 2.6s ease-out both` }}>
+                  {mykolaPhoto
+                    ? <img src={mykolaPhoto} alt="Mykola" className="rounded-[1.5vmin] ring-4 ring-amber-500 object-cover shadow-[0_0_3vmin_#f59e0b]" style={{ width: '14vmin', height: '16vmin' }} />
+                    : <div className="grid place-items-center rounded-[1.5vmin] ring-4 ring-amber-500 bg-amber-900/80 text-[9vmin]" style={{ width: '14vmin', height: '16vmin' }}>🧔</div>}
+                  <span className="mt-[0.6vmin] px-[1vmin] rounded bg-amber-500 text-black text-[1.8vmin] font-black whitespace-nowrap">MYKOLA · PARTS</span>
+                  <span className="absolute -top-[5vmin] text-[5vmin]" style={{ animation: 'brawl-pop 1s ease-out .3s both' }}>🖥️</span>
+                </div>
+              )}
+              <span className="absolute left-1/2 text-[17vmin] leading-none" style={{ top: '-10%', animation: 'myk-box 1.6s cubic-bezier(.5,0,.8,.4) .6s both' }}>📦</span>
+              <div className="absolute inset-0 grid place-items-center">
+                <p className="text-[4.2vmin] leading-none font-black text-red-500 border-[0.6vmin] border-red-500 rounded-[1vmin] px-[1.2vmin] py-[0.6vmin] bg-white/85 whitespace-nowrap"
+                  style={{ animation: 'brawl-stamp 1.8s ease-out 1.05s both', fontFamily: 'Impact, sans-serif', letterSpacing: '0.05em' }}>
+                  OUR OF STOCK
+                </p>
+              </div>
+              <Sparks color="#f59e0b" count={20} size={1.3} delay={0.95} />
+            </div>
           )}
           {slammed && <Sparks key={`sg${fx.key}`} color="#facc15" count={24} size={1.6} delay={0.75} />}
           {fx && fx.target === i && fx.kind === 'heal' && <HealSparkles key={`h${fx.key}`} />}
@@ -437,7 +483,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
               </div>
             </div>
           )}
-          {fx && fx.attacker === i && fx.icon && fx.kind !== 'vitali' && (
+          {fx && fx.attacker === i && fx.icon && fx.kind !== 'vitali' && fx.kind !== 'mykola' && (
             <span key={`i${fx.key}`} className="absolute pointer-events-none"
               style={{ fontSize: '7vmin', top: '30%', [i === 0 ? 'right' : 'left']: '-6vmin', animation: 'brawl-pop 0.9s ease-out forwards' }}>
               {fx.icon}
@@ -475,6 +521,9 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
         ${BRAWL_ART_CSS}
         ${bendKeyframes('brawl-bend-l', 1)}
         ${bendKeyframes('brawl-bend-r', -1)}
+        @keyframes myk-in-l { 0% { transform: translateX(-60%); opacity: 0 } 15% { transform: none; opacity: 1 } 85% { opacity: 1 } 100% { opacity: 0 } }
+        @keyframes myk-in-r { 0% { transform: translateX(60%); opacity: 0 } 15% { transform: none; opacity: 1 } 85% { opacity: 1 } 100% { opacity: 0 } }
+        @keyframes myk-box { 0% { transform: translate(-50%, -40vmin) rotate(-20deg); opacity: 0 } 10% { opacity: 1 } 30% { transform: translate(-50%, 6vmin) rotate(4deg) } 38% { transform: translate(-50%, 3vmin) scale(1.1, .9) } 46%, 80% { transform: translate(-50%, 5vmin) rotate(0) } 100% { transform: translate(-50%, 5vmin); opacity: 0 } }
         @keyframes brawl-show { from { visibility: hidden } to { visibility: visible } }
         @keyframes brawl-in { from { transform: scale(2.2); opacity: 0 } to { transform: scale(1); opacity: 1 } }
       `}</style>
@@ -492,15 +541,23 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
           {side(0)}
           <div key={`vs${round}`} className="relative z-[1] self-center text-[6vmin] font-black text-yellow-400 italic" style={{ animation: 'brawl-in .5s ease-out', textShadow: '0 0 2vmin #f59e0b, 0 0.5vmin 0 #7c2d12' }}>VS</div>
           {side(1)}
-          {(fx?.kind === 'crit' || fx?.kind === 'greg') && (
+          {(fx?.kind === 'crit' || fx?.kind === 'greg' || fx?.kind === 'mykola') && (
             <div key={`f${fx.key}`} className="absolute -inset-[1.5vmin] rounded-[1.5vmin] bg-white pointer-events-none z-20"
-              style={{ animation: `brawl-flash .3s ease-out ${fx.kind === 'greg' ? 0.75 : 0}s both` }} />
+              style={{ animation: `brawl-flash .3s ease-out ${fx.kind === 'greg' ? 0.75 : fx.kind === 'mykola' ? 1.05 : 0}s both` }} />
           )}
           {fx?.kind === 'vitali' && (
             <div key={`vb${fx.key}`} className="absolute inset-x-0 top-[4%] grid place-items-center pointer-events-none z-10">
               <p className="text-[8vmin] font-black text-orange-400 tracking-tight italic whitespace-nowrap"
                 style={{ animation: 'brawl-banner 1.6s ease-out both', textShadow: '0 0 3vmin #ea580c, 0 0.6vmin 0 #431407' }}>
                 🔨 7 DENTS!
+              </p>
+            </div>
+          )}
+          {fx?.kind === 'mykola' && (
+            <div key={`mb${fx.key}`} className="absolute inset-x-0 top-[4%] grid place-items-center pointer-events-none z-10">
+              <p className="text-[8vmin] font-black text-amber-400 tracking-tight italic whitespace-nowrap"
+                style={{ animation: 'brawl-banner 1.7s ease-out both', textShadow: '0 0 3vmin #d97706, 0 0.6vmin 0 #451a03' }}>
+                📦 OUR OF STOCK!
               </p>
             </div>
           )}
