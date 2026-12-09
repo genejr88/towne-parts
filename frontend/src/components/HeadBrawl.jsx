@@ -67,11 +67,12 @@ const VIT_DUR = 3.6 // s: Vitali's whole visit
 // a shield halves it), a box drops on them and they're on backorder, so they lose their next turn.
 // Anyone can call him in (~3% of turns, never on Mykola himself); if Mykola is fighting, he uses
 // it ~12% of his turns.
-// Uses Mykola's headshot if he's on the crew with a photo.
+// Uses his crew headshot if he's on the crew with a photo, otherwise /brawl/mykola.webp.
 const MYKOLA_ODDS = 0.03
 const MYKOLA_SELF_ODDS = 0.12
 const MYKOLA_DMG = [15, 20] // doubled: 30–40
 const MYKOLA_MS = 2800 // the next turn waits for the stamp
+const MYKOLA_PHOTO = '/brawl/mykola.webp' // used unless his crew headshot is set
 const isMykola = (name) => /^mykola/i.test(name || '')
 const STRIKES = Array.from({ length: 7 }, (_, j) => VITALI_FIRST + j * VITALI_EVERY)
 // The target bends over (rear toward Vitali) and jolts on every strike. s = 1 when Vitali is on the left.
@@ -171,7 +172,7 @@ export default function HeadBrawl({ crew, onClose, Avatar }) {
   const [winner, setWinner] = useState(null)
   const [round, setRound] = useState(0) // bumps every new fight, so the fighters slide back in
   const vitaliPhoto = crew.find((c) => /^vitali/i.test(c.name || ''))?.photo || null
-  const mykolaPhoto = crew.find((c) => isMykola(c.name))?.photo || null
+  const mykolaPhoto = crew.find((c) => isMykola(c.name))?.photo || MYKOLA_PHOTO
   const hpRef = useRef(hp)
   hpRef.current = hp
   const status = useRef(freshStatus()) // stun / shield / focus per fighter
