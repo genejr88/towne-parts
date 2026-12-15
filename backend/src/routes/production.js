@@ -279,6 +279,7 @@ router.post('/:roId', requireAuth, async (req, res) => {
     totalLossReleased,
     prestorageActive,
     assignedTech,
+    noPartsRequired,
   } = req.body
 
   try {
@@ -302,6 +303,7 @@ router.post('/:roId', requireAuth, async (req, res) => {
     if (totalLossReleased !== undefined) updateData.totalLossReleased = Boolean(totalLossReleased)
     if (prestorageActive !== undefined) updateData.prestorageActive = Boolean(prestorageActive)
     if (assignedTech !== undefined) updateData.assignedTech = assignedTech || null
+    if (noPartsRequired !== undefined) updateData.noPartsRequired = Boolean(noPartsRequired)
 
     // Auto-create totals job when flagged total loss for the first time
     const becomingTotalLoss = Boolean(isTotalLoss) && !existing.isTotalLoss

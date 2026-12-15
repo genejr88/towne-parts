@@ -6,12 +6,12 @@ import {
   ChevronLeft, ChevronRight, ChevronDown, Car, FileText, Check, ClipboardList, X, Clock, Truck,
   Search, Package, CheckCircle2, XCircle, User, Shield, AlertTriangle, Wrench, Pencil,
   ExternalLink, DollarSign, FilePlus, Warehouse, Activity, ListTodo, CheckSquare, Bell, Sparkles,
-  Minus, Plus, Undo2, Loader2,
+  Minus, Plus, Undo2, Loader2, PackageX,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import api, { productionApi, partsApi, rosApi, supplementsApi, tasksApi, techniciansApi, stagesApi, useStages } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { STAGES, STAGE_COLORS, formatTimeAgo } from '@/lib/utils'
+import { STAGES, STAGE_COLORS, stageTheme, formatTimeAgo } from '@/lib/utils'
 import Spinner from '@/components/ui/Spinner'
 import EmptyState from '@/components/ui/EmptyState'
 import Textarea from '@/components/ui/Textarea'
@@ -25,6 +25,7 @@ function cardBg(partsStatus, isTotalLoss, totalLossReleased, prestorageActive, i
   if (isTotalLoss)                      return 'from-purple-950 to-purple-900/60'
   if (isHBM)                            return 'from-pink-950/70 to-fuchsia-950/40'
   if (isBmw)                            return 'from-blue-950/60 to-sky-950/30'
+  if (partsStatus === 'NO_PARTS')       return 'from-violet-950/50 to-gray-900'
   if (partsStatus === 'MISSING')        return 'from-red-950/60 to-gray-900'
   if (partsStatus === 'ACKNOWLEDGED')   return 'from-amber-950/40 to-gray-900'
   if (partsStatus === 'ALL_HERE')       return 'from-emerald-950/40 to-gray-900'
@@ -38,6 +39,7 @@ function statusStripe(partsStatus, isTotalLoss, totalLossReleased, prestorageAct
   if (isTotalLoss)                      return 'from-purple-500 via-fuchsia-500 to-purple-500'
   if (isHBM)                            return 'from-pink-500 via-fuchsia-500 to-pink-500'
   if (isBmw)                            return 'from-blue-500 via-sky-400 to-blue-500'
+  if (partsStatus === 'NO_PARTS')       return 'from-violet-500 via-purple-400 to-violet-500'
   if (partsStatus === 'MISSING')        return 'from-red-500 via-rose-500 to-red-500'
   if (partsStatus === 'ACKNOWLEDGED')   return 'from-amber-500 via-yellow-500 to-amber-500'
   if (partsStatus === 'ALL_HERE')       return 'from-emerald-500 via-teal-400 to-emerald-500'
@@ -46,6 +48,7 @@ function statusStripe(partsStatus, isTotalLoss, totalLossReleased, prestorageAct
 
 // Inline status dot+label config
 const STATUS_CONFIG = {
+  NO_PARTS:     { label: 'No Parts',          dot: 'bg-violet-400 shadow-violet-400/60',   text: 'text-violet-300' },
   MISSING:      { label: 'Parts Missing',     dot: 'bg-red-400 shadow-red-400/60',         text: 'text-red-300' },
   ACKNOWLEDGED: { label: 'Acknowledged',      dot: 'bg-amber-400 shadow-amber-400/60',     text: 'text-amber-300' },
   ALL_HERE:     { label: 'All Parts In',      dot: 'bg-emerald-400 shadow-emerald-400/60', text: 'text-emerald-300' },
@@ -53,7 +56,8 @@ const STATUS_CONFIG = {
 
 // Compute the *real* parts status from the parts array — defends against stale
 // DB values (the partsStatus column can drift if it's set directly via PUT /api/ros).
-function effectivePartsStatus(ro) {
+function effectivePartsStatus(ro, noParts = ro?.noPartsRequired) {
+  if (noParts) return 'NO_PARTS'
   if (!ro?.parts || ro.parts.length === 0) return ro?.partsStatus || 'MISSING'
   const allReceived = ro.parts.every((p) => p.isReceived)
   if (allReceived) return 'ALL_HERE'
@@ -1476,6 +1480,35 @@ export default function ProductionBoard({ hbmOnly = false }) {
     ).slice(0, 8)
   }, [searchQuery, activeROs])
 
+  // Stage strip: counts per stage in board order, and tap-to-jump (cycles through that stage)
+  const liveStages = useStages()
+  const stageCounts = useMemo(() => {
+    const counts = new Map()
+    for (const r of activeROs) {
+      const st = (localEdits[r.id]?.productionStage ?? r.productionStage) || 'Unassigned'
+      const name = st.toLowerCase() === 'unassigned' ? 'Unassigned' : st
+      counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    const order = ['Unassigned', ...liveStages]
+    return [...counts.entries()]
+      .sort((a, b) => {
+        const ia = order.findIndex((s) => s.toLowerCase() === a[0].toLowerCase())
+        const ib = order.findIndex((s) => s.toLowerCase() === b[0].toLowerCase())
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib)
+      })
+      .map(([stage, count]) => ({ stage, count, hex: stageTheme(stage).hex }))
+  }, [activeROs, localEdits, liveStages])
+  const noPartsCount = activeROs.filter((r) => localEdits[r.id]?.noPartsRequired ?? r.noPartsRequired).length
+
+  const jumpToStage = (stage) => {
+    const inStage = (r) => (((localEdits[r.id]?.productionStage ?? r.productionStage) || 'Unassigned').toLowerCase() === stage.toLowerCase())
+    const n = activeROs.length
+    for (let step = 1; step <= n; step++) {
+      const i = (index + step) % n
+      if (inStage(activeROs[i])) { if (i !== index) saveAndNavigate(i); return }
+    }
+  }
+
   const jumpTo = (ro) => {
     const idx = activeROs.findIndex((r) => r.id === ro.id)
     if (idx !== -1) saveAndNavigate(idx)
@@ -1509,6 +1542,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
       totalLossReleased: local.totalLossReleased ?? ro?.totalLossReleased ?? false,
       prestorageActive: local.prestorageActive ?? ro?.prestorageActive ?? false,
       assignedTech: local.assignedTech ?? ro?.assignedTech ?? '',
+      noPartsRequired: local.noPartsRequired ?? ro?.noPartsRequired ?? false,
     }
   }
 
@@ -1607,6 +1641,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
 
   const ro = currentRO
   const state = getState(ro)
+  const stageHex = stageTheme(state.productionStage).hex
 
   return (
     // pb accounts for the global fixed BottomNav (~64px) + iOS home indicator
@@ -1668,6 +1703,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
                     onClick={() => jumpTo(r)}
                     className="w-full text-left px-3 py-2 hover:bg-gray-700 transition-colors border-b border-gray-700/50 last:border-0"
                   >
+                    <span className="inline-block w-2 h-2 rounded-full mr-2 align-middle" style={{ background: stageTheme(r.productionStage).hex }} />
                     <span className="text-sm font-bold text-gray-100 font-mono">{r.roNumber}</span>
                     <span className="text-xs text-gray-400 ml-2">
                       {[r.vehicleYear, r.vehicleMake, r.vehicleModel].filter(Boolean).join(' ')}
@@ -1728,6 +1764,31 @@ export default function ProductionBoard({ hbmOnly = false }) {
         </div>
       </div>
 
+      {/* Stage strip — how many cars are in each stage; tap to jump (tap again for the next one) */}
+      {stageCounts.length > 0 && (
+        <div className="flex items-center gap-1.5 px-4 py-2 bg-gray-950/80 border-b border-gray-800/60 overflow-x-auto shrink-0 sm:px-6 [scrollbar-width:none]">
+          {stageCounts.map(({ stage, count, hex }) => {
+            const here = (getState(currentRO).productionStage || 'Unassigned') === stage
+            return (
+              <button
+                key={stage}
+                onClick={() => jumpToStage(stage)}
+                className={`shrink-0 inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${STAGE_COLORS[stage]} ${here ? 'brightness-125 scale-105' : 'opacity-75 hover:opacity-100'}`}
+                style={here ? { boxShadow: `0 0 12px -2px ${hex}` } : undefined}
+              >
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black text-white flex items-center justify-center" style={{ background: hex }}>{count}</span>
+                {stage}
+              </button>
+            )
+          })}
+          {noPartsCount > 0 && (
+            <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/50">
+              <PackageX size={11} /> {noPartsCount} No Parts
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Swipeable card area */}
       <div
         className="flex-1 overflow-y-auto px-4 py-4 sm:px-6"
@@ -1752,11 +1813,20 @@ export default function ProductionBoard({ hbmOnly = false }) {
               state.isTotalLoss ? 'border-purple-500/70 shadow-[0_0_24px_-4px_rgba(168,85,247,0.5)]' :
               state.isHBM ? 'border-pink-500/70 shadow-[0_0_24px_-4px_rgba(244,114,182,0.45)]' :
               ro.isBmw ? 'border-blue-500/60 shadow-[0_0_20px_-6px_rgba(59,130,246,0.4)]' :
-              'border-gray-700/50'
-            } bg-gradient-to-b ${cardBg(effectivePartsStatus(ro), state.isTotalLoss, state.totalLossReleased, state.prestorageActive, state.isHBM, ro.isBmw)} shadow-2xl shadow-black/40 mb-4`}>
+              ''
+            } bg-gradient-to-b ${cardBg(effectivePartsStatus(ro, state.noPartsRequired), state.isTotalLoss, state.totalLossReleased, state.prestorageActive, state.isHBM, ro.isBmw)} shadow-2xl shadow-black/40 mb-4`}
+              style={(state.prestorageActive || state.isTotalLoss || state.isHBM || ro.isBmw) ? undefined : {
+                borderColor: stageHex + '80',
+                boxShadow: `0 0 26px -8px ${stageHex}99, 0 25px 50px -12px rgba(0,0,0,.4)`,
+              }}>
+
+              {/* Stage color rail — the card's stage at a glance */}
+              {!state.isTotalLoss && (
+                <div className="absolute left-0 top-0 bottom-0 w-1.5 z-10" style={{ background: `linear-gradient(180deg, ${stageHex}, ${stageHex}66)`, boxShadow: `0 0 12px ${stageHex}aa` }} />
+              )}
 
               {/* Top status accent stripe — sets the visual identity instantly */}
-              <div className={`h-1.5 bg-gradient-to-r ${statusStripe(effectivePartsStatus(ro), state.isTotalLoss, state.totalLossReleased, state.prestorageActive, state.isHBM, ro.isBmw)} shadow-lg`} />
+              <div className={`h-1.5 bg-gradient-to-r ${statusStripe(effectivePartsStatus(ro, state.noPartsRequired), state.isTotalLoss, state.totalLossReleased, state.prestorageActive, state.isHBM, ro.isBmw)} shadow-lg`} />
 
               {/* Pre-Storage accruing banner */}
               {state.prestorageActive && (
@@ -1791,6 +1861,11 @@ export default function ProductionBoard({ hbmOnly = false }) {
                       {ro.isBmw && (
                         <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-gradient-to-r from-blue-500/30 to-sky-500/30 border border-blue-400/60 text-blue-200 shadow-md shadow-blue-500/30 ring-1 ring-blue-400/20">
                           <Shield size={10} className="drop-shadow-[0_0_3px_rgba(96,165,250,0.8)]" /> BMW
+                        </span>
+                      )}
+                      {state.noPartsRequired && (
+                        <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-gradient-to-r from-violet-500/40 to-purple-500/40 border border-violet-400/70 text-violet-100 shadow-lg shadow-violet-500/40 ring-1 ring-violet-400/30">
+                          <PackageX size={10} className="drop-shadow-[0_0_3px_rgba(167,139,250,0.9)]" /> No Parts
                         </span>
                       )}
                       {state.isHBM && (
@@ -1830,7 +1905,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
                       <h2 className="text-2xl font-black text-white font-mono tracking-tight leading-none">
                         {ro.roNumber}
                       </h2>
-                      <StatusPulse status={effectivePartsStatus(ro)} />
+                      <StatusPulse status={effectivePartsStatus(ro, state.noPartsRequired)} />
                     </div>
                   </div>
 
@@ -1902,9 +1977,9 @@ export default function ProductionBoard({ hbmOnly = false }) {
                           setStagePickerOpen((v) => !v)
                           setTechPickerOpen(false)
                         }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${stageColor} border-transparent ring-1 ring-white/10 hover:ring-white/25`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${stageColor} border-transparent hover:brightness-125`}
                       >
-                        <ClipboardList size={10} />
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: stageHex, boxShadow: `0 0 6px ${stageHex}` }} />
                         {stage}
                         <ChevronDown size={10} className={`transition-transform duration-200 ${stagePickerOpen ? 'rotate-180' : ''}`} />
                       </button>
@@ -1948,6 +2023,20 @@ export default function ProductionBoard({ hbmOnly = false }) {
                     {(ro.tasks?.length || 0) > 0
                       ? `${ro.tasks.length} Task${ro.tasks.length !== 1 ? 's' : ''}`
                       : 'Task'}
+                  </button>
+
+                  {/* No Parts flag */}
+                  <button
+                    onClick={() => updateField('noPartsRequired', !state.noPartsRequired)}
+                    title={state.noPartsRequired ? 'Remove the No Parts flag' : 'Flag this RO as needing no parts'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                      state.noPartsRequired
+                        ? 'bg-violet-500/25 border-violet-400/70 text-violet-100 shadow-sm shadow-violet-500/40'
+                        : 'bg-gray-800/60 border-gray-700 border-dashed text-gray-500 hover:text-violet-300 hover:border-violet-500/50'
+                    }`}
+                  >
+                    <PackageX size={10} />
+                    {state.noPartsRequired ? 'No Parts ✓' : 'No Parts'}
                   </button>
 
                   <button
@@ -2000,7 +2089,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
               </div>
 
               {/* ── PARTS PROGRESS HERO BLOCK — full-width footer ── */}
-              {ro.parts && ro.parts.length > 0 && (() => {
+              {!state.noPartsRequired && ro.parts && ro.parts.length > 0 && (() => {
                 const received = ro.parts.filter((p) => p.isReceived).length
                 const total = ro.parts.length
                 const pct = total > 0 ? Math.round((received / total) * 100) : 0

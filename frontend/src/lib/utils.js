@@ -72,20 +72,50 @@ export function formatTimeAgo(dateStr) {
   return formatDateShort(dateStr)
 }
 
-// Tailwind classes per production stage (bg + text)
-export const STAGE_COLORS = {
-  'Unassigned':       'bg-gray-700/50 text-gray-400',
-  'Teardown':         'bg-orange-900/50 text-orange-300',
-  'Check-In':         'bg-sky-900/50 text-sky-300',
-  'Needs Written':    'bg-yellow-900/50 text-yellow-300',
-  'Approval':         'bg-amber-900/50 text-amber-300',
-  'HBM':              'bg-pink-900/50 text-pink-300',
-  'Body':             'bg-orange-900/60 text-orange-400',
-  'Paint Prep':       'bg-violet-900/50 text-violet-300',
-  'Paint':            'bg-purple-900/60 text-purple-300',
-  'Reassembly':       'bg-blue-900/50 text-blue-300',
-  'Final Supplement': 'bg-red-900/50 text-red-300',
-  'Detail':           'bg-teal-900/50 text-teal-300',
-  'Delivery':         'bg-emerald-900/50 text-emerald-300',
-  'Completed':        'bg-emerald-900/70 text-emerald-200',
+// ── Stage colors ─────────────────────────────────────────────────────────────
+// One distinct hue per production stage, used everywhere a stage shows up
+// (board card, stage chips, RO list, status log). Stage names are editable in
+// the DB, so lookups are case-insensitive with a few aliases, and any stage we
+// don't know gets a stable color from the spare list instead of plain gray.
+const STAGE_THEMES = {
+  unassigned:         { hex: '#64748b', pill: 'bg-slate-600/40 text-slate-200 ring-1 ring-slate-400/40' },
+  teardown:           { hex: '#06b6d4', pill: 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/60' },
+  'check-in':         { hex: '#0ea5e9', pill: 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/60' },
+  'we need to write': { hex: '#eab308', pill: 'bg-yellow-500/25 text-yellow-100 ring-1 ring-yellow-400/60' },
+  approval:           { hex: '#84cc16', pill: 'bg-lime-500/25 text-lime-200 ring-1 ring-lime-400/60' },
+  hbm:                { hex: '#ec4899', pill: 'bg-pink-500/25 text-pink-200 ring-1 ring-pink-400/60' },
+  body:               { hex: '#f97316', pill: 'bg-orange-500/25 text-orange-200 ring-1 ring-orange-400/60' },
+  'paint prep':       { hex: '#d946ef', pill: 'bg-fuchsia-500/25 text-fuchsia-200 ring-1 ring-fuchsia-400/60' },
+  paint:              { hex: '#6366f1', pill: 'bg-indigo-500/30 text-indigo-200 ring-1 ring-indigo-400/60' },
+  reassembly:         { hex: '#3b82f6', pill: 'bg-blue-500/25 text-blue-200 ring-1 ring-blue-400/60' },
+  'final supplement': { hex: '#f43f5e', pill: 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60' },
+  detail:             { hex: '#14b8a6', pill: 'bg-teal-500/25 text-teal-200 ring-1 ring-teal-400/60' },
+  delivery:           { hex: '#10b981', pill: 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/60' },
+  completed:          { hex: '#22c55e', pill: 'bg-green-500/30 text-green-100 ring-1 ring-green-400/60' },
 }
+const STAGE_ALIASES = {
+  'needs written': 'we need to write', 'need to write': 'we need to write', 'write estimate': 'we need to write',
+  'checkin': 'check-in', 'check in': 'check-in', 'final supp': 'final supplement', 'prep': 'paint prep',
+  'reassembly ': 'reassembly', 'complete': 'completed', '': 'unassigned', 'null': 'unassigned', 'undefined': 'unassigned',
+}
+const SPARE_THEMES = [
+  { hex: '#f59e0b', pill: 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/60' },
+  { hex: '#ef4444', pill: 'bg-red-500/25 text-red-200 ring-1 ring-red-400/60' },
+  { hex: '#a855f7', pill: 'bg-purple-500/25 text-purple-200 ring-1 ring-purple-400/60' },
+  { hex: '#78716c', pill: 'bg-stone-500/30 text-stone-200 ring-1 ring-stone-400/60' },
+]
+
+export function stageTheme(name) {
+  const k = String(name || '').trim().toLowerCase()
+  const key = STAGE_ALIASES[k] ?? k
+  if (STAGE_THEMES[key]) return STAGE_THEMES[key]
+  let h = 0
+  for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  return SPARE_THEMES[h % SPARE_THEMES.length]
+}
+
+// Tailwind classes per production stage (bg + text + ring). Kept as an object-like
+// lookup so existing `STAGE_COLORS[stage] || fallback` code picks up the new colors.
+export const STAGE_COLORS = new Proxy({}, {
+  get: (_, prop) => (typeof prop === 'string' ? stageTheme(prop).pill : undefined),
+})
