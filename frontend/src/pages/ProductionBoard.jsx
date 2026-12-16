@@ -1642,6 +1642,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
   const ro = currentRO
   const state = getState(ro)
   const stageHex = stageTheme(state.productionStage).hex
+  const pendingApproval = !state.isTotalLoss && String(state.productionStage || '').trim().toLowerCase() === 'approval'
 
   return (
     // pb accounts for the global fixed BottomNav (~64px) + iOS home indicator
@@ -1773,7 +1774,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
               <button
                 key={stage}
                 onClick={() => jumpToStage(stage)}
-                className={`shrink-0 inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${STAGE_COLORS[stage]} ${here ? 'brightness-125 scale-105' : 'opacity-75 hover:opacity-100'}`}
+                className={`shrink-0 inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${STAGE_COLORS[stage]} ${here ? 'brightness-125 scale-105' : 'opacity-75 hover:opacity-100'} ${stage.toLowerCase() === 'approval' ? 'approval-flash' : ''}`}
                 style={here ? { boxShadow: `0 0 12px -2px ${hex}` } : undefined}
               >
                 <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black text-white flex items-center justify-center" style={{ background: hex }}>{count}</span>
@@ -1822,11 +1823,20 @@ export default function ProductionBoard({ hbmOnly = false }) {
 
               {/* Stage color rail — the card's stage at a glance */}
               {!state.isTotalLoss && (
-                <div className="absolute left-0 top-0 bottom-0 w-1.5 z-10" style={{ background: `linear-gradient(180deg, ${stageHex}, ${stageHex}66)`, boxShadow: `0 0 12px ${stageHex}aa` }} />
+                <div className={`absolute left-0 top-0 bottom-0 w-1.5 z-10 ${pendingApproval ? 'approval-rail' : ''}`} style={{ background: `linear-gradient(180deg, ${stageHex}, ${stageHex}66)`, boxShadow: `0 0 12px ${stageHex}aa` }} />
               )}
 
               {/* Top status accent stripe — sets the visual identity instantly */}
               <div className={`h-1.5 bg-gradient-to-r ${statusStripe(effectivePartsStatus(ro, state.noPartsRequired), state.isTotalLoss, state.totalLossReleased, state.prestorageActive, state.isHBM, ro.isBmw)} shadow-lg`} />
+
+              {/* Approval stage — flashing "Pending Approval" bar */}
+              {pendingApproval && (
+                <div className="approval-flash border-b border-lime-400/30 px-4 py-1.5 flex items-center justify-center gap-2">
+                  <span className="text-sm leading-none">⏳</span>
+                  <span className="text-xs font-black uppercase tracking-[0.2em] text-lime-200">Pending Approval</span>
+                  <span className="text-sm leading-none">⏳</span>
+                </div>
+              )}
 
               {/* Pre-Storage accruing banner */}
               {state.prestorageActive && (
