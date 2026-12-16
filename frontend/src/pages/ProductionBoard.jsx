@@ -11,7 +11,7 @@ import {
 import toast from 'react-hot-toast'
 import api, { productionApi, partsApi, rosApi, supplementsApi, tasksApi, techniciansApi, stagesApi, useStages } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { STAGES, STAGE_COLORS, stageTheme, formatTimeAgo } from '@/lib/utils'
+import { STAGES, STAGE_COLORS, stageTheme, isPendingApprovalStage, formatTimeAgo } from '@/lib/utils'
 import { urgency, fmtDay, dateInput, TONE } from '@/lib/chase'
 import Spinner from '@/components/ui/Spinner'
 import EmptyState from '@/components/ui/EmptyState'
@@ -1589,10 +1589,11 @@ export default function ProductionBoard({ hbmOnly = false }) {
     const counts = new Map()
     for (const r of activeROs) {
       const st = (localEdits[r.id]?.productionStage ?? r.productionStage) || 'Unassigned'
-      const name = st.toLowerCase() === 'unassigned' ? 'Unassigned' : st
+      const appr = (localEdits[r.id]?.approvalStatus !== undefined ? localEdits[r.id].approvalStatus : r.approvalStatus) === 'APPROVED'
+      const name = st.toLowerCase() === 'unassigned' ? (appr ? 'Approved' : 'Unassigned') : st
       counts.set(name, (counts.get(name) || 0) + 1)
     }
-    const order = ['Unassigned', ...liveStages]
+    const order = ['Unassigned', ...liveStages.flatMap((s) => (isPendingApprovalStage(s) ? [s, 'Approved'] : [s]))]
     return [...counts.entries()]
       .sort((a, b) => {
         const ia = order.findIndex((s) => s.toLowerCase() === a[0].toLowerCase())
@@ -1603,18 +1604,13 @@ export default function ProductionBoard({ hbmOnly = false }) {
   }, [activeROs, localEdits, liveStages])
   const noPartsCount = activeROs.filter((r) => localEdits[r.id]?.noPartsRequired ?? r.noPartsRequired).length
 
-  const isPending = (r) => ((localEdits[r.id]?.approvalStatus !== undefined ? localEdits[r.id].approvalStatus : r.approvalStatus) === 'PENDING') && !r.isTotalLoss
-  const pendingApprovalCount = activeROs.filter(isPending).length
-  const jumpToPending = () => {
-    const n = activeROs.length
-    for (let step = 1; step <= n; step++) {
-      const i = (index + step) % n
-      if (isPending(activeROs[i])) { if (i !== index) saveAndNavigate(i); return }
-    }
-  }
-
   const jumpToStage = (stage) => {
-    const inStage = (r) => (((localEdits[r.id]?.productionStage ?? r.productionStage) || 'Unassigned').toLowerCase() === stage.toLowerCase())
+    const inStage = (r) => {
+      const st = ((localEdits[r.id]?.productionStage ?? r.productionStage) || 'Unassigned').toLowerCase()
+      const appr = (localEdits[r.id]?.approvalStatus !== undefined ? localEdits[r.id].approvalStatus : r.approvalStatus) === 'APPROVED'
+      const name = st === 'unassigned' ? (appr ? 'approved' : 'unassigned') : st
+      return name === stage.toLowerCase()
+    }
     const n = activeROs.length
     for (let step = 1; step <= n; step++) {
       const i = (index + step) % n
@@ -1673,7 +1669,10 @@ export default function ProductionBoard({ hbmOnly = false }) {
   const updateField = (field, value) => {
     if (!currentRO) return
     const roId = currentRO.id
-    const merged = { ...getState(currentRO), ...localEdits[currentRO.id], [field]: value }
+    const patch = typeof field === 'object' ? field : { [field]: value }
+    // Moving into the Pending Approval stage re-arms the approval flag
+    if (patch.productionStage !== undefined && isPendingApprovalStage(patch.productionStage)) patch.approvalStatus = 'PENDING'
+    const merged = { ...getState(currentRO), ...localEdits[currentRO.id], ...patch }
     setLocalEdits((prev) => ({ ...prev, [roId]: merged }))
     scheduleSave(roId, merged)
   }
@@ -1755,8 +1754,9 @@ export default function ProductionBoard({ hbmOnly = false }) {
 
   const ro = currentRO
   const state = getState(ro)
-  const stageHex = stageTheme(state.productionStage).hex
-  const pendingApproval = !state.isTotalLoss && state.approvalStatus === 'PENDING'
+  const showApproved = state.approvalStatus === 'APPROVED' && (!state.productionStage || state.productionStage.toLowerCase() === 'unassigned')
+  const stageHex = stageTheme(showApproved ? 'Approved' : state.productionStage).hex
+  const pendingApproval = !state.isTotalLoss && isPendingApprovalStage(state.productionStage)
 
   return (
     // pb accounts for the global fixed BottomNav (~64px) + iOS home indicator
@@ -1880,15 +1880,17 @@ export default function ProductionBoard({ hbmOnly = false }) {
       </div>
 
       {/* Stage strip — how many cars are in each stage; tap to jump (tap again for the next one) */}
-      {(stageCounts.length > 0 || pendingApprovalCount > 0) && (
+      {stageCounts.length > 0 && (
         <div className="flex items-center gap-1.5 px-4 py-2 bg-gray-950/80 border-b border-gray-800/60 overflow-x-auto shrink-0 sm:px-6 [scrollbar-width:none]">
           {stageCounts.map(({ stage, count, hex }) => {
-            const here = (getState(currentRO).productionStage || 'Unassigned') === stage
+            const cur = getState(currentRO)
+            const here = ((cur.productionStage || 'unassigned').toLowerCase() === 'unassigned'
+              ? (cur.approvalStatus === 'APPROVED' ? 'Approved' : 'Unassigned') : cur.productionStage) === stage
             return (
               <button
                 key={stage}
                 onClick={() => jumpToStage(stage)}
-                className={`shrink-0 inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${STAGE_COLORS[stage]} ${here ? 'brightness-125 scale-105' : 'opacity-75 hover:opacity-100'}`}
+                className={`shrink-0 inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${STAGE_COLORS[stage]} ${here ? 'brightness-125 scale-105' : 'opacity-75 hover:opacity-100'} ${isPendingApprovalStage(stage) ? 'approval-flash' : ''}`}
                 style={here ? { boxShadow: `0 0 12px -2px ${hex}` } : undefined}
               >
                 <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black text-white flex items-center justify-center" style={{ background: hex }}>{count}</span>
@@ -1896,12 +1898,6 @@ export default function ProductionBoard({ hbmOnly = false }) {
               </button>
             )
           })}
-          {pendingApprovalCount > 0 && (
-            <button onClick={jumpToPending}
-              className="shrink-0 approval-flash inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold text-lime-100">
-              ⏳ {pendingApprovalCount} Pending Approval
-            </button>
-          )}
           {noPartsCount > 0 && (
             <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/50">
               <PackageX size={11} /> {noPartsCount} No Parts
@@ -1956,7 +1952,7 @@ export default function ProductionBoard({ hbmOnly = false }) {
                   <span className="text-xs font-black uppercase tracking-[0.2em] text-lime-200">Pending Approval</span>
                   {!hbmOnly && (
                     <button
-                      onClick={() => updateField('approvalStatus', 'APPROVED')}
+                      onClick={() => updateField({ approvalStatus: 'APPROVED', productionStage: 'unassigned' })}
                       className="ml-auto flex items-center gap-1 h-7 px-3 rounded-lg text-xs font-black uppercase tracking-wide bg-emerald-500 hover:bg-emerald-400 text-white shadow-lg shadow-emerald-900/50"
                     >
                       <Check size={13} /> Approved
@@ -2112,15 +2108,15 @@ export default function ProductionBoard({ hbmOnly = false }) {
                 <div className="flex items-center gap-2 pt-2.5 flex-wrap">
                   {/* Stage chip (NEW — replaces standalone Stage card) */}
                   {!state.isTotalLoss && (() => {
-                    const stage = state.productionStage || 'Unassigned'
-                    const stageColor = STAGE_COLORS[stage] || 'bg-gray-700/50 text-gray-400'
+                    const stage = showApproved ? '✓ Approved' : (state.productionStage || 'Unassigned')
+                    const stageColor = showApproved ? STAGE_COLORS['Approved'] : (STAGE_COLORS[stage] || 'bg-gray-700/50 text-gray-400')
                     return (
                       <button
                         onClick={() => {
                           setStagePickerOpen((v) => !v)
                           setTechPickerOpen(false)
                         }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${stageColor} border-transparent hover:brightness-125`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${stageColor} border-transparent hover:brightness-125 ${pendingApproval ? 'approval-flash' : ''}`}
                       >
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: stageHex, boxShadow: `0 0 6px ${stageHex}` }} />
                         {stage}
@@ -2167,27 +2163,6 @@ export default function ProductionBoard({ hbmOnly = false }) {
                       ? `${ro.tasks.length} Task${ro.tasks.length !== 1 ? 's' : ''}`
                       : 'Task'}
                   </button>
-
-                  {/* Approval flag: off → Pending (flashes) → Approved (stays) */}
-                  {!state.isTotalLoss && (
-                    <button
-                      onClick={() => {
-                        if (!state.approvalStatus) updateField('approvalStatus', 'PENDING')
-                        else if (state.approvalStatus === 'PENDING') updateField('approvalStatus', 'APPROVED')
-                        else if (window.confirm(`Clear the Approved flag on RO #${ro.roNumber}?`)) updateField('approvalStatus', null)
-                      }}
-                      title={!state.approvalStatus ? 'Mark pending insurance approval' : state.approvalStatus === 'PENDING' ? 'Mark approved' : 'Clear the approved flag'}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
-                        state.approvalStatus === 'APPROVED' ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                        : state.approvalStatus === 'PENDING' ? 'approval-flash border-lime-400/60 text-lime-100'
-                        : 'bg-gray-800/60 border-gray-700 border-dashed text-gray-500 hover:text-lime-300 hover:border-lime-500/50'
-                      }`}
-                    >
-                      {state.approvalStatus === 'APPROVED' ? <><CheckCircle2 size={10} /> Approved</>
-                        : state.approvalStatus === 'PENDING' ? <>⏳ Pending</>
-                        : <>⏳ Approval</>}
-                    </button>
-                  )}
 
                   {/* No Parts flag */}
                   <button

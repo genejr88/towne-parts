@@ -82,7 +82,8 @@ const STAGE_THEMES = {
   teardown:           { hex: '#06b6d4', pill: 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/60' },
   'check-in':         { hex: '#0ea5e9', pill: 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/60' },
   'we need to write': { hex: '#eab308', pill: 'bg-yellow-500/25 text-yellow-100 ring-1 ring-yellow-400/60' },
-  approval:           { hex: '#84cc16', pill: 'bg-lime-500/25 text-lime-200 ring-1 ring-lime-400/60' },
+  'pending approval': { hex: '#84cc16', pill: 'bg-lime-500/25 text-lime-200 ring-1 ring-lime-400/60' },
+  approved:           { hex: '#22c55e', pill: 'bg-green-500/30 text-green-100 ring-1 ring-green-400/70' },
   hbm:                { hex: '#ec4899', pill: 'bg-pink-500/25 text-pink-200 ring-1 ring-pink-400/60' },
   body:               { hex: '#f97316', pill: 'bg-orange-500/25 text-orange-200 ring-1 ring-orange-400/60' },
   'paint prep':       { hex: '#d946ef', pill: 'bg-fuchsia-500/25 text-fuchsia-200 ring-1 ring-fuchsia-400/60' },
@@ -95,7 +96,7 @@ const STAGE_THEMES = {
 }
 const STAGE_ALIASES = {
   'needs written': 'we need to write', 'need to write': 'we need to write', 'write estimate': 'we need to write',
-  'checkin': 'check-in', 'check in': 'check-in', 'final supp': 'final supplement', 'prep': 'paint prep',
+  'approval': 'pending approval', 'pending': 'pending approval', 'checkin': 'check-in', 'check in': 'check-in', 'final supp': 'final supplement', 'prep': 'paint prep',
   'reassembly ': 'reassembly', 'complete': 'completed', '': 'unassigned', 'null': 'unassigned', 'undefined': 'unassigned',
 }
 const SPARE_THEMES = [
@@ -104,6 +105,9 @@ const SPARE_THEMES = [
   { hex: '#a855f7', pill: 'bg-purple-500/25 text-purple-200 ring-1 ring-purple-400/60' },
   { hex: '#78716c', pill: 'bg-stone-500/30 text-stone-200 ring-1 ring-stone-400/60' },
 ]
+
+// The "Pending Approval" stage (older name: "Approval")
+export const isPendingApprovalStage = (name) => ['pending approval', 'approval'].includes(String(name || '').trim().toLowerCase())
 
 export function stageTheme(name) {
   const k = String(name || '').trim().toLowerCase()
