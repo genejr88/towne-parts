@@ -78,6 +78,9 @@ model RO {
   productionUpdatedAt     DateTime?
   isBmw                   Boolean       @default(false)
   noPartsRequired         Boolean       @default(false)
+  approvalStatus          String?       // null | PENDING | APPROVED — insurance approval flag on the board (not a stage)
+  approvedAt              DateTime?
+  approvedBy              String?
   prestorageActive        Boolean       @default(false)
   prestorageLetterDate    DateTime?
   prestorageStartDate     DateTime?

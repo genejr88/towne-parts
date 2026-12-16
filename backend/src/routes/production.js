@@ -281,6 +281,7 @@ router.post('/:roId', requireAuth, async (req, res) => {
     prestorageActive,
     assignedTech,
     noPartsRequired,
+    approvalStatus,
   } = req.body
 
   try {
@@ -305,6 +306,16 @@ router.post('/:roId', requireAuth, async (req, res) => {
     if (prestorageActive !== undefined) updateData.prestorageActive = Boolean(prestorageActive)
     if (assignedTech !== undefined) updateData.assignedTech = assignedTech || null
     if (noPartsRequired !== undefined) updateData.noPartsRequired = Boolean(noPartsRequired)
+    let approvalNote = null
+    if (approvalStatus !== undefined) {
+      const next = approvalStatus === 'PENDING' || approvalStatus === 'APPROVED' ? approvalStatus : null
+      if (next !== (existing.approvalStatus || null)) {
+        updateData.approvalStatus = next
+        if (next === 'APPROVED') { updateData.approvedAt = new Date(); updateData.approvedBy = req.user?.username || null }
+        else { updateData.approvedAt = null; updateData.approvedBy = null }
+        approvalNote = next === 'PENDING' ? 'Marked pending approval' : next === 'APPROVED' ? 'Marked APPROVED' : 'Approval flag cleared'
+      }
+    }
 
     // Auto-create totals job when flagged total loss for the first time
     const becomingTotalLoss = Boolean(isTotalLoss) && !existing.isTotalLoss
@@ -363,6 +374,9 @@ router.post('/:roId', requireAuth, async (req, res) => {
         message: `Production stage updated to "${stageLabel}" by ${req.user.username}`,
       },
     })
+    if (approvalNote) {
+      await prisma.activityLog.create({ data: { roId, eventType: 'PRODUCTION_UPDATED', message: `${approvalNote} by ${req.user.username}` } })
+    }
 
     return res.json({ success: true, data: ro })
   } catch (err) {
