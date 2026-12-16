@@ -91,6 +91,7 @@ router.get('/', requireAuth, async (req, res) => {
           select: {
             id: true, isReceived: true, finishStatus: true, description: true, partNumber: true,
             qty: true, hasCore: true,
+            etaDate: true, dateOrdered: true, chaseStatus: true, createdAt: true, qtyReceived: true, receivedBy: true,
             photos: { select: { id: true, originalFilename: true } },
           },
         },

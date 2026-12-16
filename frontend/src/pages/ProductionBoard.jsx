@@ -12,6 +12,7 @@ import toast from 'react-hot-toast'
 import api, { productionApi, partsApi, rosApi, supplementsApi, tasksApi, techniciansApi, stagesApi, useStages } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { STAGES, STAGE_COLORS, stageTheme, formatTimeAgo } from '@/lib/utils'
+import { urgency, fmtDay, dateInput, TONE } from '@/lib/chase'
 import Spinner from '@/components/ui/Spinner'
 import EmptyState from '@/components/ui/EmptyState'
 import Textarea from '@/components/ui/Textarea'
@@ -64,6 +65,21 @@ function effectivePartsStatus(ro, noParts = ro?.noPartsRequired) {
   // If parts are still pending, preserve ACKNOWLEDGED (a manual UI state) — otherwise MISSING
   if (ro.partsStatus === 'ACKNOWLEDGED') return 'ACKNOWLEDGED'
   return 'MISSING'
+}
+
+// ETA summary for the parts still out on an RO: { tone, label } or null when nothing is out
+function partsEta(parts) {
+  const out = (parts || []).filter((p) => !p.isReceived)
+  if (!out.length) return null
+  const late = out.filter((p) => urgency(p).key === 'late' && p.etaDate)
+  if (late.length) return { tone: 'red', label: `${late.length} part${late.length === 1 ? '' : 's'} past ETA` }
+  const withEta = out.filter((p) => p.etaDate)
+  const noEta = out.length - withEta.length
+  if (!withEta.length) return { tone: 'gray', label: 'No ETA yet' }
+  const last = withEta.reduce((a, b) => (new Date(b.etaDate) > new Date(a.etaDate) ? b : a))
+  const u = urgency(last)
+  const when = u.key === 'soon' ? u.label.replace('Due ', '') : fmtDay(last.etaDate)
+  return { tone: noEta ? 'amber' : (u.key === 'soon' ? 'amber' : 'ok'), label: `All in by ${when}${noEta ? ` · ${noEta} no ETA` : ''}` }
 }
 
 function StatusPulse({ status }) {
@@ -650,10 +666,30 @@ function PartsSheetRow({ p, tone, canEdit, busy, onSet }) {
               </span>
             )}
             {p.isReceived && p.receivedBy && <span className="text-[11px] text-emerald-600">in · {p.receivedBy}</span>}
+            {!p.isReceived && (() => {
+              const u = urgency(p)
+              return <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${TONE[u.tone]}`}>{u.label}</span>
+            })()}
           </div>
         </div>
         {canEdit && <PartCheckIn p={p} busy={busy} onSet={onSet} />}
       </div>
+      {canEdit && !p.isReceived && (
+        <label className="mt-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+          <Clock size={11} /> ETA
+          <input
+            type="date"
+            disabled={busy}
+            defaultValue={dateInput(p.etaDate)}
+            key={dateInput(p.etaDate)}
+            onChange={(e) => { if (e.target.value !== dateInput(p.etaDate)) onSet({ etaDate: e.target.value || null }) }}
+            className="bg-gray-900/70 border border-gray-700 rounded-lg px-2 py-1 text-xs font-semibold normal-case tracking-normal text-gray-100 [color-scheme:dark] focus:outline-none focus:border-blue-500/60 disabled:opacity-50"
+          />
+          {p.etaDate && (
+            <button type="button" disabled={busy} onClick={() => onSet({ etaDate: null })} className="text-gray-600 hover:text-gray-300 normal-case tracking-normal font-semibold">clear</button>
+          )}
+        </label>
+      )}
       {p.photos && p.photos.length > 0 && (
         <div className="flex gap-2 mt-2 overflow-x-auto pb-1">
           {p.photos.map((photo) => (
@@ -687,6 +723,14 @@ function PartsSheet({ open, onClose, parts, roNumber, roId, canEdit }) {
     onMutate: () => setBusyId('all'),
     onSuccess: () => { toast.success('All parts checked in'); refresh() },
     onError: (err) => toast.error(err?.response?.data?.error || err.message || 'Could not check in parts'),
+    onSettled: () => setBusyId(null),
+  })
+  const [allEta, setAllEta] = useState('')
+  const setAllEtas = useMutation({
+    mutationFn: async (eta) => { for (const p of pending) await partsApi.update(p.id, { etaDate: eta }) },
+    onMutate: () => setBusyId('all'),
+    onSuccess: (_, eta) => { toast.success(`ETA ${fmtDay(eta)} set on ${pending.length} part${pending.length === 1 ? '' : 's'}`); setAllEta(''); refresh() },
+    onError: (err) => { toast.error(err?.response?.data?.error || err.message || 'Could not set ETA'); refresh() },
     onSettled: () => setBusyId(null),
   })
   const row = (p, tone) => (
@@ -741,6 +785,18 @@ function PartsSheet({ open, onClose, parts, roNumber, roId, canEdit }) {
                   <p className="text-xs font-bold text-red-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
                     <XCircle size={13} /> Missing / Not Received ({pending.length})
                   </p>
+                  {canEdit && pending.length > 1 && (
+                    <div className="mb-2 flex items-center gap-2 flex-wrap rounded-lg bg-blue-950/30 border border-blue-900/40 px-3 py-2">
+                      <Clock size={13} className="text-blue-300" />
+                      <span className="text-xs font-semibold text-blue-200">ETA for all {pending.length} missing</span>
+                      <input type="date" value={allEta} onChange={(e) => setAllEta(e.target.value)} disabled={busyId !== null}
+                        className="bg-gray-900/70 border border-gray-700 rounded-lg px-2 py-1 text-xs font-semibold text-gray-100 [color-scheme:dark] focus:outline-none focus:border-blue-500/60" />
+                      <button disabled={!allEta || busyId !== null} onClick={() => setAllEtas.mutate(allEta)}
+                        className="h-7 px-3 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 flex items-center gap-1">
+                        {busyId === 'all' && setAllEtas.isPending ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />} Apply
+                      </button>
+                    </div>
+                  )}
                   <div className="space-y-1.5">{pending.map((p) => row(p, 'pending'))}</div>
                 </div>
               )}
@@ -2139,6 +2195,21 @@ export default function ProductionBoard({ hbmOnly = false }) {
                         className={`h-full rounded-full bg-gradient-to-r ${barColor} shadow-[0_0_8px_currentColor]`}
                       />
                     </div>
+
+                    {/* Parts ETA — when the missing parts are due */}
+                    {(() => {
+                      const eta = partsEta(ro.parts)
+                      if (!eta) return null
+                      const cls = eta.tone === 'red' ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                        : eta.tone === 'amber' ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                        : eta.tone === 'ok' ? 'bg-sky-500/15 border-sky-500/40 text-sky-200'
+                        : 'bg-gray-800 border-gray-700 text-gray-400'
+                      return (
+                        <div className={`mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold ${cls}`}>
+                          <Clock size={11} /> ETA · {eta.label}
+                        </div>
+                      )
+                    })()}
 
                     {/* Finish tags below the bar */}
                     <FinishTags parts={ro.parts} />
